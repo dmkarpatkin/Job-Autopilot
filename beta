@@ -1,0 +1,1390 @@
+# job-autopilot - Complete Monorepo
+# Copy this entire block into a folder named "job-autopilot"
+
+# ============================================================================
+# ROOT CONFIGURATION
+# ============================================================================
+
+# package.json
+{
+  "name": "job-autopilot",
+  "private": true,
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "db:push": "turbo run db:push",
+    "db:studio": "turbo run db:studio",
+    "worker": "turbo run worker --filter=worker",
+    "scheduler": "turbo run scheduler --filter=worker",
+    "lint": "turbo run lint",
+    "test": "turbo run test"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0",
+    "typescript": "^5.4.0",
+    "@types/node": "^20.11.0"
+  },
+  "packageManager": "pnpm@9.0.0",
+  "engines": { "node": ">=20.0.0" }
+}
+
+# pnpm-workspace.yaml
+packages:
+  - "apps/*"
+  - "packages/*"
+
+# turbo.json
+{
+  "$schema": "https://turbo.build/schema.json",
+  "pipeline": {
+    "build": { "dependsOn": ["^build"], "outputs": ["dist/**", ".next/**", "build/**"] },
+    "dev": { "cache": false, "persistent": true },
+    "worker": { "cache": false, "persistent": true },
+    "scheduler": { "cache": false, "persistent": true },
+    "db:push": { "cache": false },
+    "db:studio": { "cache": false },
+    "lint": {},
+    "test": { "outputs": ["coverage/**"] }
+  }
+}
+
+# .env.example
+DATABASE_URL="postgresql://jobbot:password@localhost:5432/jobbot?schema=public"
+REDIS_URL="redis://localhost:6379"
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY="pk_test_..."
+CLERK_SECRET_KEY="sk_test_..."
+NEXT_PUBLIC_CLERK_SIGN_IN_URL="/sign-in"
+NEXT_PUBLIC_CLERK_SIGN_UP_URL="/sign-up"
+OPENAI_API_KEY="sk-..."
+OPENAI_MODEL="gpt-4o"
+ENCRYPTION_KEY="your-32-char-base64-key-here"
+WELLFOUND_API_TOKEN="your-wellfound-token"
+GREENHOUSE_API_KEY="your-greenhouse-key"
+LEVER_API_KEY="your-lever-key"
+RESEND_API_KEY="re_..."
+EMAIL_FROM="JobAutopilot <noreply@yourdomain.com>"
+SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..."
+NEXT_PUBLIC_APP_URL="http://localhost:3000"
+NODE_ENV="development"
+
+# railway.toml
+[build]
+builder = "nixpacks"
+[deploy]
+healthcheckPath = "/api/health"
+healthcheckTimeout = 100
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 10
+[[services]]
+name = "api"
+source = "apps/api"
+[services.variables]
+NODE_ENV = "production"
+[[services]]
+name = "worker"
+source = "apps/worker"
+command = "pnpm worker"
+[services.variables]
+NODE_ENV = "production"
+[[services]]
+name = "scheduler"
+source = "apps/worker"
+command = "pnpm scheduler"
+[services.variables]
+NODE_ENV = "production"
+[[databases]]
+name = "postgres"
+plan = "starter"
+[[databases]]
+name = "redis"
+plan = "starter"
+
+# docker-compose.yml
+version: '3.8'
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: jobbot
+      POSTGRES_USER: jobbot
+      POSTGRES_PASSWORD: password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobbot"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: pnpm dev
+    ports: ["3000:3000"]
+    environment:
+      DATABASE_URL: postgresql://jobbot:password@postgres:5432/jobbot
+      REDIS_URL: redis://redis:6379
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      WELLFOUND_API_TOKEN: ${WELLFOUND_API_TOKEN}
+      GREENHOUSE_API_KEY: ${GREENHOUSE_API_KEY}
+      LEVER_API_KEY: ${LEVER_API_KEY}
+      RESEND_API_KEY: ${RESEND_API_KEY}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL}
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY}
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NODE_ENV: development
+    volumes:
+      - ./apps/api:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    develop:
+      watch:
+        - action: sync
+          path: ./apps/api/src
+          target: /app/src
+        - action: sync
+          path: ./packages/shared/src
+          target: /app/packages/shared/src
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    command: pnpm worker
+    environment:
+      DATABASE_URL: postgresql://jobbot:password@postgres:5432/jobbot
+      REDIS_URL: redis://redis:6379
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      WELLFOUND_API_TOKEN: ${WELLFOUND_API_TOKEN}
+      GREENHOUSE_API_KEY: ${GREENHOUSE_API_KEY}
+      LEVER_API_KEY: ${LEVER_API_KEY}
+      RESEND_API_KEY: ${RESEND_API_KEY}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    develop:
+      watch:
+        - action: sync
+          path: ./apps/worker/src
+          target: /app/src
+        - action: sync
+          path: ./packages/shared/src
+          target: /app/packages/shared/src
+  scheduler:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    command: pnpm scheduler
+    environment:
+      DATABASE_URL: postgresql://jobbot:password@postgres:5432/jobbot
+      REDIS_URL: redis://redis:6379
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+volumes:
+  postgres_data:
+  redis_data:
+
+# ============================================================================
+# PRISMA SCHEMA
+# ============================================================================
+
+# prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+model User {
+  id            String    @id @default(cuid())
+  clerkId       String    @unique
+  email         String    @unique
+  name          String?
+  imageUrl      String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  profiles      SearchProfile[]
+  resumes       Resume[]
+  applications  Application[]
+  settings      UserSettings?
+  matches       JobMatch[]
+}
+model SearchProfile {
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name              String
+  keywords          String[]
+  excludeKeywords   String[] @default([])
+  locations         String[] @default(["remote"])
+  remotePreference  RemoteType @default(ANY)
+  salaryMin         Int?
+  salaryMax         Int?
+  experienceYears   Int?
+  jobTypes          JobType[] @default([FULL_TIME])
+  isActive          Boolean  @default(true)
+  schedule          String?  @default("0 8 * * *")
+  lastRunAt         DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  @@index([userId])
+}
+model Resume {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  content       Json
+  fileUrl       String?
+  isMaster      Boolean  @default(false)
+  version       Int      @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  @@index([userId])
+}
+model JobListing {
+  id              String   @id @default(cuid())
+  externalId      String
+  source          JobSource @default(MANUAL)
+  sourceUrl       String   @unique
+  title           String
+  company         String
+  companyUrl      String?
+  location        String
+  remoteType      RemoteType
+  jobType         JobType
+  experienceLevel ExperienceLevel?
+  salaryMin       Int?
+  salaryMax       Int?
+  salaryCurrency  String   @default("USD")
+  salaryPeriod    SalaryPeriod @default(YEARLY)
+  description     String   @db.Text
+  requirements    String[] @default([])
+  responsibilities String[] @default([])
+  benefits        String[] @default([])
+  techStack       String[] @default([])
+  postedAt        DateTime?
+  expiresAt       DateTime?
+  discoveredAt    DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  matches         JobMatch[]
+  @@unique([source, externalId])
+  @@index([postedAt])
+  @@index([remoteType, jobType])
+  @@index([company])
+}
+model JobMatch {
+  id                String     @id @default(cuid())
+  userId            String
+  user              User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId             String
+  job               JobListing @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  profileId         String
+  profile           SearchProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  score             Float
+  scoreBreakdown    Json
+  status            MatchStatus @default(NEW)
+  optimizedResumeId String?
+  optimizedResume   Resume?    @relation("OptimizedResume", fields: [optimizedResumeId], references: [id])
+  coverLetterId     String?
+  coverLetter       CoverLetter? @relation(fields: [coverLetterId], references: [id])
+  applicationId     String?
+  application       Application? @relation(fields: [applicationId], references: [id])
+  viewedAt          DateTime?
+  dismissedAt       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  @@unique([userId, jobId, profileId])
+  @@index([userId, status])
+  @@index([score])
+}
+model CoverLetter {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobMatchId  String?  @unique
+  jobMatch    JobMatch? @relation(fields: [jobMatchId], references: [id], onDelete: SetNull)
+  content     String   @db.Text
+  prompt      String   @db.Text
+  model       String   @default("gpt-4o")
+  tokensUsed  Int?
+  createdAt   DateTime @default(now())
+}
+model Application {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobMatchId      String   @unique
+  jobMatch        JobMatch @relation(fields: [jobMatchId], references: [id], onDelete: Cascade)
+  status          ApplicationStatus @default(PENDING)
+  method          ApplicationMethod @default(MANUAL)
+  submittedAt     DateTime?
+  confirmationId  String?
+  confirmationUrl String?
+  responseData    Json?
+  views           Int      @default(0)
+  lastViewedAt    DateTime?
+  notes           String?  @db.Text
+  followUpAt      DateTime?
+  followUpDone    Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  @@index([userId, status])
+  @@index([submittedAt])
+}
+model UserSettings {
+  userId                  String   @id
+  user                    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  openaiApiKey            String?
+  anthropicApiKey         String?
+  preferredModel          String   @default("gpt-4o")
+  temperature             Float    @default(0.3)
+  autoApplyEnabled        Boolean  @default(false)
+  maxApplicationsPerDay   Int      @default(10)
+  requireApproval         Boolean  @default(true)
+  excludedCompanies       String[] @default([])
+  excludedKeywords        String[] @default([])
+  emailNotifications      Boolean  @default(true)
+  slackWebhookUrl         String?
+  pushEnabled             Boolean  @default(false)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+model IngestionLog {
+  id              String   @id @default(cuid())
+  profileId       String
+  profile         SearchProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  source          JobSource
+  jobsFound       Int      @default(0)
+  jobsNew         Int      @default(0)
+  jobsUpdated     Int      @default(0)
+  errors          Json     @default("[]")
+  startedAt       DateTime
+  completedAt     DateTime?
+  createdAt       DateTime @default(now())
+  @@index([profileId, createdAt])
+}
+enum RemoteType { REMOTE HYBRID ONSITE ANY }
+enum JobType { FULL_TIME PART_TIME CONTRACT INTERNSHIP TEMPORARY VOLUNTEER }
+enum ExperienceLevel { ENTRY JUNIOR MID SENIOR LEAD PRINCIPAL EXECUTIVE }
+enum SalaryPeriod { HOURLY DAILY WEEKLY MONTHLY YEARLY }
+enum JobSource { LINKEDIN INDEED GLASSDOOR ZIPRECRUITER GITHUB JOBS_LEVER GREENHOUSE WELLFOUND ANGEL_LIST MANUAL OTHER }
+enum MatchStatus { NEW VIEWED SAVED DISMISSED APPLYING APPLIED INTERVIEWING OFFER REJECTED WITHDRAWN }
+enum ApplicationStatus { PENDING SUBMITTED CONFIRMED VIEWED REJECTED INTERVIEW_SCHEDULED OFFER ACCEPTED WITHDRAWN FAILED }
+enum ApplicationMethod { MANUAL AUTO_EASY_APPLY AUTO_FORM EMAIL API }
+
+# ============================================================================
+# SHARED PACKAGE
+# ============================================================================
+
+# packages/shared/package.json
+{
+  "name": "@job-autopilot/shared",
+  "version": "0.0.1",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "lint": "eslint src --ext .ts"
+  },
+  "dependencies": {
+    "zod": "^3.22.0",
+    "date-fns": "^3.3.0",
+    "clsx": "^2.1.0",
+    "tailwind-merge": "^2.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0"
+  }
+}
+
+# packages/shared/tsconfig.json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "declaration": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": "src",
+    "baseUrl": ".",
+    "paths": { "@job-autopilot/shared/*": ["./src/*"] }
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist"]
+}
+
+# packages/shared/src/types/index.ts
+export type RemoteType = "REMOTE" | "HYBRID" | "ONSITE" | "ANY";
+export type JobType = "FULL_TIME" | "PART_TIME" | "CONTRACT" | "INTERNSHIP" | "TEMPORARY" | "VOLUNTEER";
+export type ExperienceLevel = "ENTRY" | "JUNIOR" | "MID" | "SENIOR" | "LEAD" | "PRINCIPAL" | "EXECUTIVE";
+export type SalaryPeriod = "HOURLY" | "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
+export type JobSource = "LINKEDIN" | "INDEED" | "GLASSDOOR" | "ZIPRECRUITER" | "GITHUB" | "JOBS_LEVER" | "GREENHOUSE" | "WELLFOUND" | "ANGEL_LIST" | "MANUAL" | "OTHER";
+export type MatchStatus = "NEW" | "VIEWED" | "SAVED" | "DISMISSED" | "APPLYING" | "APPLIED" | "INTERVIEWING" | "OFFER" | "REJECTED" | "WITHDRAWN";
+export type ApplicationStatus = "PENDING" | "SUBMITTED" | "CONFIRMED" | "VIEWED" | "REJECTED" | "INTERVIEW_SCHEDULED" | "OFFER" | "ACCEPTED" | "WITHDRAWN" | "FAILED";
+export type ApplicationMethod = "MANUAL" | "AUTO_EASY_APPLY" | "AUTO_FORM" | "EMAIL" | "API";
+
+export interface SearchProfile {
+  id: string; userId: string; name: string; keywords: string[]; excludeKeywords: string[];
+  locations: string[]; remotePreference: RemoteType; salaryMin?: number; salaryMax?: number;
+  experienceYears?: number; jobTypes: JobType[]; isActive: boolean; schedule?: string;
+  lastRunAt?: Date; createdAt: Date; updatedAt: Date;
+}
+export interface ResumeContent {
+  summary: string; experience: Experience[]; education: Education[]; skills: Skill[];
+  projects: Project[]; certifications: Certification[];
+}
+export interface Experience { id: string; company: string; title: string; location: string; startDate: string; endDate: string | null; current: boolean; description: string[]; technologies: string[]; achievements: string[]; }
+export interface Education { id: string; institution: string; degree: string; field: string; location: string; startDate: string; endDate: string | null; gpa?: number; honors?: string[]; }
+export interface Skill { id: string; name: string; category: "technical" | "soft" | "language" | "tool" | "framework" | "database" | "cloud" | "other"; proficiency: 1 | 2 | 3 | 4 | 5; yearsExperience?: number; }
+export interface Project { id: string; name: string; description: string; technologies: string[]; url?: string; githubUrl?: string; startDate: string; endDate?: string; highlights: string[]; }
+export interface Certification { id: string; name: string; issuer: string; date: string; expiryDate?: string; credentialId?: string; url?: string; }
+
+export interface JobListing {
+  id: string; externalId: string; source: JobSource; sourceUrl: string; title: string; company: string; companyUrl?: string; location: string;
+  remoteType: RemoteType; jobType: JobType; experienceLevel?: ExperienceLevel; salaryMin?: number; salaryMax?: number; salaryCurrency: string; salaryPeriod: SalaryPeriod;
+  description: string; requirements: string[]; responsibilities: string[]; benefits: string[]; techStack: string[]; postedAt?: Date; expiresAt?: Date; discoveredAt: Date;
+}
+export interface JobMatch {
+  id: string; userId: string; jobId: string; job: JobListing; profileId: string; profile: SearchProfile; score: number; scoreBreakdown: MatchScoreBreakdown; status: MatchStatus;
+  optimizedResumeId?: string; optimizedResume?: ResumeContent; coverLetterId?: string; coverLetter?: string; applicationId?: string; viewedAt?: Date; dismissedAt?: Date; createdAt: Date; updatedAt: Date;
+}
+export interface MatchScoreBreakdown { skills: number; location: number; salary: number; experience: number; jobType: number; keywords: number; }
+export interface Application {
+  id: string; userId: string; jobMatchId: string; jobMatch: JobMatch; status: ApplicationStatus; method: ApplicationMethod; submittedAt?: Date; confirmationId?: string; confirmationUrl?: string; responseData?: Record<string, unknown>; views: number; lastViewedAt?: Date; notes?: string; followUpAt?: Date; followUpDone: boolean; createdAt: Date; updatedAt: Date;
+}
+export interface UserSettings {
+  userId: string; openaiApiKey?: string; anthropicApiKey?: string; preferredModel: string; temperature: number; autoApplyEnabled: boolean; maxApplicationsPerDay: number; requireApproval: boolean; excludedCompanies: string[]; excludedKeywords: string[]; emailNotifications: boolean; slackWebhookUrl?: string; pushEnabled: boolean;
+}
+export interface SearchParams { keywords: string[]; locations: string[]; remoteType?: RemoteType; jobType?: JobType; experienceLevel?: ExperienceLevel; salaryMin?: number; postedWithinDays?: number; page?: number; limit?: number; }
+export interface RawJob { externalId: string; sourceUrl: string; title: string; company: string; companyUrl?: string; location: string; description: string; postedAt?: Date; expiresAt?: Date; salary?: { min: number; max: number; currency: string; period: SalaryPeriod }; metadata: Record<string, unknown>; }
+export interface NormalizedJob extends Omit<RawJob, "salary" | "metadata"> { remoteType: RemoteType; jobType: JobType; experienceLevel?: ExperienceLevel; salaryMin?: number; salaryMax?: number; salaryCurrency: string; salaryPeriod: SalaryPeriod; requirements: string[]; responsibilities: string[]; benefits: string[]; techStack: string[]; }
+export interface ApplicationAssets { resumePdf: Uint8Array; resumeDocx: Buffer; coverLetterPdf: Uint8Array; coverLetterText: string; answers: Record<string, string>; }
+export interface ApplicationResult { success: boolean; confirmationId?: string; confirmationUrl?: string; responseData?: unknown; error?: string; requiresManualFollowup?: boolean; }
+export interface IngestionResult { profileId: string; sourcesProcessed: number; jobsFound: number; jobsNew: number; jobsUpdated: number; errors: Array<{ source: JobSource; jobId?: string; error: string }>; startedAt: Date; completedAt?: Date; }
+
+# packages/shared/src/constants/index.ts
+export const MATCH_WEIGHTS = { skills: 0.35, location: 0.20, salary: 0.15, experience: 0.15, jobType: 0.10, keywords: 0.05 } as const;
+export const REMOTE_TYPE_MAPPING: Record<string, RemoteType> = { remote: "REMOTE", hybrid: "HYBRID", onsite: "ONSITE", "on-site": "ONSITE", "work from home": "REMOTE", wfh: "REMOTE", distributed: "REMOTE", flexible: "HYBRID" };
+export const JOB_TYPE_MAPPING: Record<string, JobType> = { "full-time": "FULL_TIME", "full time": "FULL_TIME", "part-time": "PART_TIME", "part time": "PART_TIME", contract: "CONTRACT", contractor: "CONTRACT", freelance: "CONTRACT", internship: "INTERNSHIP", intern: "INTERNSHIP", temporary: "TEMPORARY", temp: "TEMPORARY", volunteer: "VOLUNTEER" };
+export const EXPERIENCE_KEYWORDS: Record<ExperienceLevel, string[]> = {
+  ENTRY: ["entry", "junior", "new grad", "graduate", "0-1", "0-2"],
+  JUNIOR: ["junior", "jr", "1-2", "1-3", "early career"],
+  MID: ["mid", "mid-level", "3-5", "4-6", "intermediate"],
+  SENIOR: ["senior", "sr", "5-7", "6-8", "experienced"],
+  LEAD: ["lead", "team lead", "technical lead", "7-10", "8-10"],
+  PRINCIPAL: ["principal", "staff", "architect", "10+", "12+"],
+  EXECUTIVE: ["director", "vp", "vice president", "head of", "chief", "cto", "cfo"],
+};
+export const COMMON_TECH_STACK = ["javascript", "typescript", "python", "java", "go", "rust", "c++", "c#", "ruby", "php", "swift", "kotlin", "scala", "react", "next.js", "vue", "angular", "svelte", "remix", "astro", "tailwind", "css", "html", "webpack", "vite", "node.js", "express", "fastify", "nestjs", "django", "flask", "fastapi", "spring", "rails", "laravel", "gin", "echo", "postgresql", "mysql", "mongodb", "redis", "elasticsearch", "dynamodb", "cassandra", "sqlite", "prisma", "drizzle", "aws", "gcp", "azure", "docker", "kubernetes", "terraform", "ansible", "ci/cd", "github actions", "gitlab", "jenkins", "graphql", "rest", "grpc", "websocket", "microservices", "serverless", "lambda", "vercel", "netlify"];
+export const APPLICATION_QUESTIONS = { workAuthorization: ["are you authorized to work", "work authorization", "visa sponsorship", "require sponsorship", "legally authorized", "employment eligibility"], relocation: ["willing to relocate", "relocation", "open to relocation", "relocate", "move for this role"], noticePeriod: ["notice period", "when can you start", "availability", "start date", "earliest start"], salaryExpectation: ["salary expectation", "desired salary", "compensation expectation", "expected compensation", "salary range"], referral: ["how did you hear", "referral", "referred by", "source"], diversity: ["gender", "ethnicity", "race", "veteran", "disability", "lgbtq", "diversity", "inclusion"] } as const;
+
+# packages/shared/src/utils/index.ts
+import { type ClassValue, clsx } from "clsx";
+import { twMerge } from "tailwind-merge";
+import { RemoteType, JobType, ExperienceLevel, JobSource, MatchScoreBreakdown } from "../types";
+import { REMOTE_TYPE_MAPPING, JOB_TYPE_MAPPING, EXPERIENCE_KEYWORDS, COMMON_TECH_STACK } from "../constants";
+
+export function cn(...inputs: ClassValue[]) { return twMerge(clsx(inputs)); }
+export function slugify(text: string) { return text.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, ""); }
+export function truncate(text: string, length: number) { return text.length <= length ? text : text.slice(0, length).trim() + "..."; }
+export function formatSalary(min?: number, max?: number, currency = "USD", period = "YEARLY") { const fmt = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 0 }).format(n); if (min && max) return `${fmt(min)} - ${fmt(max)}/${period.toLowerCase()}`; if (min) return `From ${fmt(min)}/${period.toLowerCase()}`; if (max) return `Up to ${fmt(max)}/${period.toLowerCase()}`; return "Not specified"; }
+
+export function calculateMatchScore(profile: { keywords: string[]; locations: string[]; remotePreference: RemoteType; salaryMin?: number; salaryMax?: number; experienceYears?: number; jobTypes: JobType[] }, job: { techStack: string[]; requirements: string[]; location: string; remoteType: RemoteType; salaryMin?: number; salaryMax?: number; experienceLevel?: ExperienceLevel; jobType: JobType }): { total: number; breakdown: MatchScoreBreakdown } {
+  const allJobKeywords = [...job.techStack, ...job.requirements].map(k => k.toLowerCase());
+  const profileKeywords = profile.keywords.map(k => k.toLowerCase());
+  const matchedSkills = profileKeywords.filter(k => allJobKeywords.some(jk => jk.includes(k) || k.includes(jk)));
+  const skillScore = profileKeywords.length > 0 ? (matchedSkills.length / profileKeywords.length) * 100 : 50;
+
+  let locationScore = 0;
+  if (profile.remotePreference === "ANY" || job.remoteType === "REMOTE") locationScore = 100;
+  else if (profile.remotePreference === job.remoteType) locationScore = 90;
+  else if (profile.locations.some(l => job.location.toLowerCase().includes(l.toLowerCase()))) locationScore = 80;
+  else if (job.remoteType === "HYBRID" && profile.remotePreference === "REMOTE") locationScore = 60;
+  else locationScore = 20;
+
+  let salaryScore = 70;
+  if (profile.salaryMin && job.salaryMax && job.salaryMax >= profile.salaryMin) salaryScore = 100;
+  else if (profile.salaryMax && job.salaryMin && job.salaryMin <= profile.salaryMax) salaryScore = 90;
+  else if (profile.salaryMin && job.salaryMax) salaryScore = Math.max(0, (job.salaryMax / profile.salaryMin) * 100);
+  else if (profile.salaryMax && job.salaryMin) salaryScore = Math.max(0, (profile.salaryMax / job.salaryMin) * 100);
+
+  const expMap: Record<ExperienceLevel, number> = { ENTRY: 0, JUNIOR: 1, MID: 3, SENIOR: 5, LEAD: 7, PRINCIPAL: 10, EXECUTIVE: 12 };
+  const jobExp = job.experienceLevel ? expMap[job.experienceLevel] : 3;
+  const userExp = profile.experienceYears ?? 3;
+  const expDiff = Math.abs(jobExp - userExp);
+  let experienceScore = 100;
+  if (expDiff <= 1) experienceScore = 100; else if (expDiff <= 2) experienceScore = 85; else if (expDiff <= 3) experienceScore = 70; else if (expDiff <= 5) experienceScore = 50; else experienceScore = 30;
+
+  const jobTypeScore = profile.jobTypes.includes(job.jobType) ? 100 : 0;
+  const keywordMatches = profile.keywords.filter(k => job.techStack.some(t => t.toLowerCase().includes(k.toLowerCase())) || job.requirements.some(r => r.toLowerCase().includes(k.toLowerCase()))).length;
+  const keywordScore = profile.keywords.length > 0 ? (keywordMatches / profile.keywords.length) * 100 : 50;
+
+  const total = Math.round(skillScore * 0.35 + locationScore * 0.20 + salaryScore * 0.15 + experienceScore * 0.15 + jobTypeScore * 0.10 + keywordScore * 0.05);
+  return { total: Math.min(100, Math.max(0, total)), breakdown: { skills: Math.round(skillScore), location: Math.round(locationScore), salary: Math.round(salaryScore), experience: Math.round(experienceScore), jobType: Math.round(jobTypeScore), keywords: Math.round(keywordScore) } };
+}
+
+export function detectRemoteType(location: string, description: string): RemoteType { const text = `${location} ${description}`.toLowerCase(); if (/\b(remote|work from home|wfh|distributed|anywhere)\b/.test(text)) return "REMOTE"; if (/\b(hybrid|flexible|office optional)\b/.test(text)) return "HYBRID"; return "ONSITE"; }
+export function detectJobType(description: string): JobType { const text = description.toLowerCase(); for (const [keyword, type] of Object.entries(JOB_TYPE_MAPPING)) if (text.includes(keyword)) return type; return "FULL_TIME"; }
+export function detectExperienceLevel(title: string, description: string): ExperienceLevel { const text = `${title} ${description}`.toLowerCase(); for (const [level, keywords] of Object.entries(EXPERIENCE_KEYWORDS)) if (keywords.some(k => text.includes(k))) return level as ExperienceLevel; return "MID"; }
+export function extractTechStack(text: string): string[] { return COMMON_TECH_STACK.filter(tech => new RegExp(`\\b${tech.replace(".", "\\.")}\\b`, "i").test(text)); }
+export function sleep(ms: number) { return new Promise(r => setTimeout(r, ms)); }
+export function retry<T>(fn: () => Promise<T>, attempts = 3, delayMs = 1000): Promise<T> { return fn().catch(async e => { if (attempts <= 1) throw e; await sleep(delayMs); return retry(fn, attempts - 1, delayMs * 2); }); }
+
+# ============================================================================
+# API APP (Next.js)
+# ============================================================================
+
+# apps/api/package.json
+{
+  "name": "@job-autopilot/api",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio",
+    "db:generate": "prisma generate",
+    "postinstall": "prisma generate"
+  },
+  "dependencies": {
+    "next": "14.2.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "@prisma/client": "^5.10.0",
+    "@clerk/nextjs": "^5.0.0",
+    "bullmq": "^5.0.0",
+    "ioredis": "^5.3.0",
+    "openai": "^4.28.0",
+    "@pdf-lib/fontkit": "^1.1.1",
+    "pdf-lib": "^1.17.1",
+    "docx": "^8.2.0",
+    "zod": "^3.22.0",
+    "date-fns": "^3.3.0",
+    "clsx": "^2.1.0",
+    "tailwind-merge": "^2.2.0",
+    "lucide-react": "^0.344.0",
+    "@radix-ui/react-slot": "^1.0.2",
+    "@radix-ui/react-dialog": "^1.0.5",
+    "@radix-ui/react-dropdown-menu": "^2.0.6",
+    "@radix-ui/react-tabs": "^1.0.4",
+    "@radix-ui/react-toast": "^1.1.5",
+    "@radix-ui/react-avatar": "^1.0.4",
+    "@radix-ui/react-label": "^2.0.2",
+    "@radix-ui/react-select": "^2.0.0",
+    "@radix-ui/react-separator": "^1.0.3",
+    "@radix-ui/react-switch": "^1.0.3",
+    "@tanstack/react-query": "^5.24.0",
+    "@tanstack/react-query-devtools": "^5.24.0",
+    "react-hook-form": "^7.51.0",
+    "@hookform/resolvers": "^3.3.0",
+    "react-beautiful-dnd": "^13.1.1",
+    "recharts": "^2.12.0",
+    "resend": "^3.2.0",
+    "@job-autopilot/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "@types/node": "^20.11.0",
+    "@types/react-beautiful-dnd": "^13.1.4",
+    "typescript": "^5.4.0",
+    "tailwindcss": "^3.4.0",
+    "postcss": "^8.4.0",
+    "autoprefixer": "^10.4.0",
+    "eslint": "^8.57.0",
+    "eslint-config-next": "14.2.0",
+    "prisma": "^5.10.0"
+  }
+}
+
+# apps/api/next.config.js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  reactStrictMode: true,
+  transpilePackages: ["@job-autopilot/shared"],
+  experimental: { serverActions: { bodySizeLimit: "2mb" } },
+  images: { domains: ["images.clerk.dev", "avatars.githubusercontent.com", "lh3.googleusercontent.com"] },
+  webpack: (config, { isServer }) => {
+    if (!isServer) config.resolve.fallback = { fs: false, net: false, tls: false };
+    config.externals = [...(config.externals || []), { "utf-8-validate": "commonjs utf-8-validate", "bufferutil": "commonjs bufferutil" }];
+    return config;
+  },
+};
+module.exports = nextConfig;
+
+# apps/api/tsconfig.json
+{
+  "compilerOptions": {
+    "target": "ES2017",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": { "@/*": ["./src/*"], "@job-autopilot/shared/*": ["../../packages/shared/src/*"] }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+
+# apps/api/Dockerfile
+FROM node:20-alpine AS base
+WORKDIR /app
+RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont
+ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+FROM base AS deps
+COPY package.json pnpm-lock.yaml ./
+RUN corepack enable pnpm && pnpm install --frozen-lockfile
+FROM base AS builder
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+RUN pnpm build
+FROM base AS runner
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/package.json ./
+ENV NODE_ENV=production
+CMD ["node", "dist/index.js"]
+
+# apps/api/src/middleware.ts
+import { authMiddleware } from "@clerk/nextjs";
+export default authMiddleware({ publicRoutes: ["/", "/api/webhooks(.*)"] });
+export const config = { matcher: ["/((?!.+\\.[\\w]+$|_next).*)", "/", "/(api|trpc)(.*)"] };
+
+# apps/api/src/lib/prisma.ts
+import { PrismaClient } from "@prisma/client";
+const globalForPrisma = globalThis as unknown as { prisma: PrismaClient };
+export const prisma = globalForPrisma.prisma || new PrismaClient({ log: process.env.NODE_ENV === "development" ? ["query", "error", "warn"] : ["error"] });
+if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
+export default prisma;
+
+# apps/api/src/lib/auth.ts
+import { auth as clerkAuth, currentUser } from "@clerk/nextjs/server";
+import { prisma } from "./prisma";
+
+export async function getCurrentUser() {
+  const { userId } = await clerkAuth();
+  if (!userId) return null;
+  let user = await prisma.user.findUnique({ where: { clerkId: userId } });
+  if (!user) {
+    const clerkUser = await currentUser();
+    if (!clerkUser) return null;
+    user = await prisma.user.create({
+      data: { clerkId: userId, email: clerkUser.emailAddresses[0]?.emailAddress || "", name: `${clerkUser.firstName || ""} ${clerkUser.lastName || ""}`.trim() || clerkUser.username, imageUrl: clerkUser.imageUrl },
+    });
+    await prisma.userSettings.create({ data: { userId: user.id } });
+    await prisma.resume.create({ data: { userId: user.id, name: "Master Resume", content: { summary: "", experience: [], education: [], skills: [], projects: [], certifications: [] }, isMaster: true } });
+  }
+  return user;
+}
+
+export async function getUserWithSettings() {
+  const user = await getCurrentUser();
+  if (!user) return null;
+  const settings = await prisma.userSettings.findUnique({ where: { userId: user.id } });
+  return { user, settings };
+}
+
+# apps/api/src/lib/queue.ts
+import { Queue, QueueEvents } from "bullmq";
+import IORedis from "ioredis";
+
+const connection = new IORedis(process.env.REDIS_URL || "redis://localhost:6379", { maxRetriesPerRequest: null, enableReadyCheck: false, lazyConnect: true });
+
+export const queues = {
+  ingestion: new Queue("ingestion", { connection, defaultJobOptions: { attempts: 3, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: 100, removeOnFail: 50 } }),
+  applications: new Queue("applications", { connection, defaultJobOptions: { attempts: 3, backoff: { type: "exponential", delay: 10000 }, removeOnComplete: 100, removeOnFail: 50 } }),
+  documents: new Queue("documents", { connection, defaultJobOptions: { attempts: 2, removeOnComplete: 50 } }),
+  notifications: new Queue("notifications", { connection, defaultJobOptions: { attempts: 3, removeOnComplete: 100 } }),
+};
+
+export const queueEvents = { ingestion: new QueueEvents("ingestion", { connection }), applications: new QueueEvents("applications", { connection }) };
+
+export async function closeQueues() { await Promise.all(Object.values(queues).map(q => q.close())); await Promise.all(Object.values(queueEvents).map(q => q.close())); await connection.quit(); }
+
+# apps/api/src/lib/encryption.ts
+import crypto from "crypto";
+const ALGORITHM = "aes-256-gcm";
+const KEY = crypto.scryptSync(process.env.ENCRYPTION_KEY!, "salt", 32);
+export function encrypt(text: string) { const iv = crypto.randomBytes(16); const cipher = crypto.createCipheriv(ALGORITHM, KEY, iv); const encrypted = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]); const authTag = cipher.getAuthTag(); return Buffer.concat([iv, authTag, encrypted]).toString("base64"); }
+export function decrypt(encrypted: string) { const buffer = Buffer.from(encrypted, "base64"); const iv = buffer.subarray(0, 16); const authTag = buffer.subarray(16, 32); const data = buffer.subarray(32); const decipher = crypto.createDecipheriv(ALGORITHM, KEY, iv); decipher.setAuthTag(authTag); return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8"); }
+export function getDecryptedApiKey(encryptedKey?: string) { if (!encryptedKey) return undefined; try { return decrypt(encryptedKey); } catch { return undefined; } }
+
+# apps/api/src/lib/validators.ts
+import { z } from "zod";
+export const createProfileSchema = z.object({ name: z.string().min(1), keywords: z.array(z.string()).default([]), locations: z.array(z.string()).default(["remote"]), remotePreference: z.enum(["REMOTE", "HYBRID", "ONSITE", "ANY"]).default("ANY"), salaryMin: z.number().optional(), salaryMax: z.number().optional(), experienceYears: z.number().optional(), jobTypes: z.array(z.enum(["FULL_TIME", "PART_TIME", "CONTRACT", "INTERNSHIP", "TEMPORARY", "VOLUNTEER"])).default(["FULL_TIME"]), isActive: z.boolean().default(true) });
+export const updateProfileSchema = createProfileSchema.partial();
+export const applyToJobSchema = z.object({ jobMatchId: z.string(), method: z.enum(["MANUAL", "AUTO_EASY_APPLY", "AUTO_FORM", "EMAIL", "API"]).default("AUTO_FORM") });
+
+# apps/api/src/services/ingestion.service.ts
+import { prisma } from "@/lib/prisma";
+import { wellfoundAdapter } from "@/jobs/sources/wellfound";
+import { greenhouseAdapter } from "@/jobs/sources/greenhouse";
+import { leverAdapter } from "@/jobs/sources/lever";
+import { SearchProfile, JobSource, IngestionResult } from "@job-autopilot/shared/types";
+import { calculateMatchScore } from "@job-autopilot/shared/utils";
+
+const ADAPTERS: Record<JobSource, any> = { WELLFOUND: wellfoundAdapter, GREENHOUSE: greenhouseAdapter, LEVER: leverAdapter };
+
+class RateLimiter { private tokens: number; private lastRefill: number; constructor(private capacity: number, private refillRatePerMs: number) { this.tokens = capacity; this.lastRefill = Date.now(); } async acquire(tokens = 1) { while (true) { this.refill(); if (this.tokens >= tokens) { this.tokens -= tokens; return; } await new Promise(r => setTimeout(r, 100)); } } private refill() { const now = Date.now(); this.tokens = Math.min(this.capacity, this.tokens + (now - this.lastRefill) * this.refillRatePerMs); this.lastRefill = now; } }
+
+const RATE_LIMITERS: Record<JobSource, RateLimiter> = { WELLFOUND: new RateLimiter(30, 30 / 60000), GREENHOUSE: new RateLimiter(100, 100 / 60000), LEVER: new RateLimiter(100, 100 / 60000), LINKEDIN: new RateLimiter(10, 10 / 60000), INDEED: new RateLimiter(20, 20 / 60000), GLASSDOOR: new RateLimiter(10, 10 / 60000), ZIPRECRUITER: new RateLimiter(10, 10 / 60000), GITHUB: new RateLimiter(30, 30 / 60000), JOBS_LEVER: new RateLimiter(100, 100 / 60000), ANGEL_LIST: new RateLimiter(30, 30 / 60000), MANUAL: new RateLimiter(1000, 1000 / 1000), OTHER: new RateLimiter(10, 10 / 60000) };
+
+export class JobIngestionService {
+  async runIngestionForProfile(profile: SearchProfile): Promise<IngestionResult> {
+    const result: IngestionResult = { profileId: profile.id, sourcesProcessed: 0, jobsFound: 0, jobsNew: 0, jobsUpdated: 0, errors: [], startedAt: new Date(), completedAt: undefined };
+    const sources = this.selectSources(profile);
+    for (const source of sources) {
+      const adapter = ADAPTERS[source]; const limiter = RATE_LIMITERS[source]; if (!adapter || !limiter) continue;
+      try { await limiter.acquire(); const rawJobs = await adapter.search(this.buildSearchParams(profile));
+        for (const raw of rawJobs) { try { await limiter.acquire(); const details = await adapter.fetchDetails(raw.externalId); if (!details) continue; const normalized = adapter.normalize(details); const saved = await this.upsertJob(normalized, source); if (saved.isNew) result.jobsNew++; else result.jobsUpdated++; result.jobsFound++; await this.createMatch(profile, saved.job); } catch (jobError) { result.errors.push({ source, jobId: raw.externalId, error: jobError instanceof Error ? jobError.message : "Unknown error" }); } }
+        result.sourcesProcessed++; } catch (sourceError) { result.errors.push({ source, error: sourceError instanceof Error ? sourceError.message : "Unknown error" }); }
+    }
+    result.completedAt = new Date();
+    await prisma.searchProfile.update({ where: { id: profile.id }, data: { lastRunAt: new Date() } });
+    await prisma.ingestionLog.create({ data: { profileId: profile.id, source: sources[0] || "MANUAL", jobsFound: result.jobsFound, jobsNew: result.jobsNew, jobsUpdated: result.jobsUpdated, errors: result.errors, startedAt: result.startedAt, completedAt: result.completedAt } });
+    return result;
+  }
+  private selectSources(profile: SearchProfile): JobSource[] { const sources: JobSource[] = ["WELLFOUND", "GREENHOUSE", "LEVER"]; if (profile.locations.some(l => l.toLowerCase() !== "remote")) sources.push("LINKEDIN", "INDEED"); return sources; }
+  private buildSearchParams(profile: SearchProfile) { return { keywords: profile.keywords, locations: profile.locations, remoteType: profile.remotePreference, jobType: profile.jobTypes[0], experienceLevel: profile.experienceYears ? this.yearsToLevel(profile.experienceYears) : undefined, salaryMin: profile.salaryMin, postedWithinDays: 30, limit: 50 }; }
+  private yearsToLevel(years: number): "ENTRY" | "JUNIOR" | "MID" | "SENIOR" | "LEAD" | "PRINCIPAL" | "EXECUTIVE" { if (years <= 1) return "ENTRY"; if (years <= 2) return "JUNIOR"; if (years <= 5) return "MID"; if (years <= 8) return "SENIOR"; if (years <= 12) return "LEAD"; if (years <= 15) return "PRINCIPAL"; return "EXECUTIVE"; }
+  private async upsertJob(job: any, source: JobSource) { const existing = await prisma.jobListing.findUnique({ where: { source_externalId: { source, externalId: job.externalId } } }); if (existing) { const updated = await prisma.jobListing.update({ where: { id: existing.id }, data: { ...job, source, updatedAt: new Date() } }); return { job: updated, isNew: false }; } const created = await prisma.jobListing.create({ data: { ...job, source } }); return { job: created, isNew: true }; }
+  private async createMatch(profile: SearchProfile, job: any) { const existing = await prisma.jobMatch.findUnique({ where: { userId_jobId_profileId: { userId: profile.userId, jobId: job.id, profileId: profile.id } } }); if (existing) return; const score = this.calculateMatchScore(profile, job); await prisma.jobMatch.create({ data: { userId: profile.userId, jobId: job.id, profileId: profile.id, score: score.total, scoreBreakdown: score.breakdown, status: "NEW" } }); }
+  private calculateMatchScore(profile: SearchProfile, job: any) { return calculateMatchScore({ keywords: profile.keywords, locations: profile.locations, remotePreference: profile.remotePreference, salaryMin: profile.salaryMin, salaryMax: profile.salaryMax, experienceYears: profile.experienceYears, jobTypes: profile.jobTypes }, { techStack: job.techStack, requirements: job.requirements, location: job.location, remoteType: job.remoteType, salaryMin: job.salaryMin, salaryMax: job.salaryMax, experienceLevel: job.experienceLevel, jobType: job.jobType }); }
+}
+export const ingestionService = new JobIngestionService();
+
+# apps/api/src/services/matching.service.ts
+import { prisma } from "@/lib/prisma";
+import { SearchProfile, JobListing, MatchScoreBreakdown } from "@job-autopilot/shared/types";
+import { calculateMatchScore } from "@job-autopilot/shared/utils";
+
+export class MatchingService {
+  async rematchAllForUser(userId: string): Promise<number> {
+    const profiles = await prisma.searchProfile.findMany({ where: { userId, isActive: true } });
+    const jobs = await prisma.jobListing.findMany({ where: { discoveredAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } } });
+    let created = 0;
+    for (const profile of profiles) { for (const job of jobs) { const existing = await prisma.jobMatch.findUnique({ where: { userId_jobId_profileId: { userId, jobId: job.id, profileId: profile.id } } }); if (existing) continue; const score = calculateMatchScore({ keywords: profile.keywords, locations: profile.locations, remotePreference: profile.remotePreference, salaryMin: profile.salaryMin, salaryMax: profile.salaryMax, experienceYears: profile.experienceYears, jobTypes: profile.jobTypes }, { techStack: job.techStack, requirements: job.requirements, location: job.location, remoteType: job.remoteType, salaryMin: job.salaryMin, salaryMax: job.salaryMax, experienceLevel: job.experienceLevel, jobType: job.jobType }); if (score.total >= 50) { await prisma.jobMatch.create({ data: { userId, jobId: job.id, profileId: profile.id, score: score.total, scoreBreakdown: score.breakdown, status: "NEW" } }); created++; } } } return created; }
+  async getMatchesForUser(userId: string, filters?: { status?: string; minScore?: number; profileId?: string }) { return prisma.jobMatch.findMany({ where: { userId, ...(filters?.status && { status: filters.status as any }), ...(filters?.minScore && { score: { gte: filters.minScore } }), ...(filters?.profileId && { profileId: filters.profileId }) }, include: { job: true, profile: true, optimizedResume: true, coverLetter: true, application: true }, orderBy: [{ score: "desc" }, { createdAt: "desc" }] }); }
+  async updateMatchStatus(matchId: string, status: string, userId: string) { return prisma.jobMatch.update({ where: { id: matchId, userId }, data: { status: status as any, ...(status === "VIEWED" && { viewedAt: new Date() }), ...(status === "DISMISSED" && { dismissedAt: new Date() }) } }); }
+  async dismissMatch(matchId: string, userId: string) { return this.updateMatchStatus(matchId, "DISMISSED", userId); }
+}
+export const matchingService = new MatchingService();
+
+# apps/api/src/services/resume-optimizer.service.ts
+import OpenAI from "openai";
+import { ResumeContent, JobListing, SearchProfile } from "@job-autopilot/shared/types";
+import { getDecryptedApiKey } from "@/lib/encryption";
+import { prisma } from "@/lib/prisma";
+
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+export class ResumeOptimizerService {
+  private model = "gpt-4o"; private temperature = 0.3;
+  async optimizeForJob(userId: string, jobId: string, profileId: string): Promise<{ resumeId: string; content: ResumeContent }> {
+    const masterResume = await prisma.resume.findFirst({ where: { userId, isMaster: true } }); if (!masterResume) throw new Error("No master resume found");
+    const [job, profile] = await Promise.all([prisma.jobListing.findUnique({ where: { id: jobId } }), prisma.searchProfile.findUnique({ where: { id: profileId } })]); if (!job || !profile) throw new Error("Job or profile not found");
+    const existing = await prisma.jobMatch.findUnique({ where: { userId_jobId_profileId: { userId, jobId, profileId } }, include: { optimizedResume: true } }); if (existing?.optimizedResume) return { resumeId: existing.optimizedResume.id, content: existing.optimizedResume.content as ResumeContent };
+    const prompt = this.buildOptimizationPrompt(masterResume.content as ResumeContent, job, profile);
+    const completion = await openai.chat.completions.create({ model: this.model, temperature: this.temperature, response_format: { type: "json_object" }, messages: [{ role: "system", content: this.getSystemPrompt() }, { role: "user", content: prompt }] });
+    const optimized = JSON.parse(completion.choices[0].message.content!) as ResumeContent; const validated = this.validateAndClean(optimized, masterResume.content as ResumeContent);
+    const resume = await prisma.resume.create({ data: { userId, name: `Optimized: ${job.title} at ${job.company}`, content: validated, isMaster: false } });
+    await prisma.jobMatch.update({ where: { userId_jobId_profileId: { userId, jobId, profileId } }, data: { optimizedResumeId: resume.id } });
+    return { resumeId: resume.id, content: validated };
+  }
+  private getSystemPrompt(): string { return `You are an expert resume writer and ATS optimizer. Given a master resume and job description, create a tailored resume that: 1. Maximizes ATS keyword matching for the specific role 2. Reorders and emphasizes most relevant experience (max 5 roles) 3. Rewrites bullets to mirror job requirements language 4. Adds quantified achievements where implied 5. Removes irrelevant experience/skills 6. Keeps all truthful information - NEVER fabricate 7. Maintains professional structure. Output ONLY valid JSON matching the ResumeContent schema exactly.`; }
+  private buildOptimizationPrompt(master: ResumeContent, job: JobListing, profile: SearchProfile): string { return `MASTER RESUME:\n${JSON.stringify(master, null, 2)}\n\nJOB TO TARGET:\nTitle: ${job.title}\nCompany: ${job.company}\nLocation: ${job.location} (${job.remoteType})\nType: ${job.jobType}\nExperience Level: ${job.experienceLevel}\nSalary: ${job.salaryMin}-${job.salaryMax} ${job.salaryCurrency}/${job.salaryPeriod}\nDescription: ${job.description.slice(0, 3000)}\nRequirements: ${job.requirements.slice(0, 15).join("; ")}\nResponsibilities: ${job.responsibilities.slice(0, 10).join("; ")}\nTech Stack: ${job.techStack.join(", ")}\n\nUSER PREFERENCES:\nKeywords: ${profile.keywords.join(", ")}\nExclude: ${profile.excludeKeywords.join(", ")}\n\nINSTRUCTIONS:\n1. Tailor professional summary to this specific role (2-3 lines)\n2. Reorder experience: most relevant first, max 5 entries\n3. Rewrite bullets to include job-specific keywords naturally\n4. Highlight matching technologies prominently in skills\n5. Add "Key Projects" section if relevant projects exist\n6. Ensure skills section includes all job tech stack items you actually have\n7. Remove experience/skills not relevant to this role\n8. Keep dates, companies, titles truthful`; }
+  private validateAndClean(optimized: ResumeContent, master: ResumeContent): ResumeContent { const masterCompanies = new Set(master.experience.map(e => e.company.toLowerCase())); const masterSkills = new Set(master.skills.map(s => s.name.toLowerCase())); optimized.experience = optimized.experience.filter(e => masterCompanies.has(e.company.toLowerCase())); optimized.skills = optimized.skills.filter(s => masterSkills.has(s.name.toLowerCase()) || COMMON_TECH_STACK.includes(s.name.toLowerCase())); return optimized; }
+}
+const COMMON_TECH_STACK = ["react", "typescript", "python", "aws", "docker", "kubernetes", "postgresql", "mongodb", "redis", "graphql", "next.js", "node.js", "go", "java", "rust"];
+export const resumeOptimizer = new ResumeOptimizerService();
+
+# apps/api/src/services/cover-letter.service.ts
+import OpenAI from "openai";
+import { ResumeContent, JobListing, SearchProfile } from "@job-autopilot/shared/types";
+import { prisma } from "@/lib/prisma";
+
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+export class CoverLetterService {
+  private model = "gpt-4o"; private temperature = 0.7;
+  async generate(userId: string, jobMatchId: string, options: { tone?: "professional" | "conversational" | "enthusiastic"; length?: "short" | "medium" | "long" } = {}): Promise<{ coverLetterId: string; content: string }> {
+    const match = await prisma.jobMatch.findUnique({ where: { id: jobMatchId, userId }, include: { job: true, profile: true, optimizedResume: true } }); if (!match) throw new Error("Job match not found"); if (match.coverLetter) return { coverLetterId: match.coverLetter.id, content: match.coverLetter.content };
+    const resume = (match.optimizedResume?.content || {}) as ResumeContent;
+    const { content, prompt } = await this.generateLetter(resume, match.job, match.profile, options.tone || "professional", options.length || "medium");
+    const coverLetter = await prisma.coverLetter.create({ data: { userId, jobMatchId, content, prompt, model: this.model } });
+    await prisma.jobMatch.update({ where: { id: jobMatchId }, data: { coverLetterId: coverLetter.id } });
+    return { coverLetterId: coverLetter.id, content };
+  }
+  private async generateLetter(resume: ResumeContent, job: JobListing, profile: SearchProfile, tone: string, length: string): Promise<{ content: string; prompt: string }> { const prompt = this.buildPrompt(resume, job, profile, tone, length); const completion = await openai.chat.completions.create({ model: this.model, temperature: this.temperature, messages: [{ role: "system", content: this.getSystemPrompt(tone, length) }, { role: "user", content: prompt }] }); return { content: completion.choices[0].message.content!.trim(), prompt }; }
+  private getSystemPrompt(tone: string, length: string): string { const guides = { professional: "Formal, concise, achievement-focused. Standard business letter format.", conversational: "Warm, personable, like writing to a colleague. Less formal structure.", enthusiastic: "Energetic, passionate, shows genuine excitement. More expressive language." }; const lengths = { short: "Under 200 words", medium: "250-350 words", long: "350-500 words" }; return `You are an expert cover letter writer. Write a compelling, tailored cover letter. Tone: ${guides[tone as keyof typeof guides]} Length: ${lengths[length as keyof typeof lengths]} Rules: - Address hiring manager by name if possible, otherwise "Hiring Team" - Hook with specific interest in company/role in first paragraph - Connect 2-3 key achievements to job requirements - Show company research (mention specific product, mission, news) - Close with clear call to action - NEVER use generic templates or clichés like "I am writing to apply..." - NEVER fabricate experience or skills`; }
+  private buildPrompt(resume: ResumeContent, job: JobListing, profile: SearchProfile, tone: string, length: string): string { const recentRoles = resume.experience?.slice(0, 3) || []; const topSkills = resume.skills?.slice(0, 10).map(s => s.name) || []; const keyAchievements = recentRoles.flatMap(r => r.achievements || []).slice(0, 5); return `JOB: ${job.title} at ${job.company} (${job.location} • ${job.remoteType} • ${job.jobType}) REQUIREMENTS: ${job.requirements.slice(0, 10).join("; ")} COMPANY: ${job.description.slice(0, 1500)} YOUR BACKGROUND: Current: ${recentRoles[0]?.title} at ${recentRoles[0]?.company} Skills: ${topSkills.join(", ")} Achievements: ${keyAchievements.join("; ")} PREFERENCES: ${profile.keywords.join(", ")} | ${profile.locations.join(", ")} | ${profile.remotePreference} Write a ${length} cover letter in ${tone} tone.`; }
+}
+export const coverLetterService = new CoverLetterService();
+
+# apps/api/src/services/document-generator.service.ts
+import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } from "docx";
+import { ResumeContent } from "@job-autopilot/shared/types";
+
+export class DocumentGeneratorService {
+  async generateResumePDF(resume: ResumeContent): Promise<Uint8Array> {
+    const pdfDoc = await PDFDocument.create(); const font = await pdfDoc.embedFont(StandardFonts.Helvetica); const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold); let page = pdfDoc.addPage([612, 792]); const { width, height } = page.getSize(); const margin = 50; let y = height - margin;
+    const drawText = (text: string, opts: { x?: number; y?: number; size?: number; font?: any; color?: any; maxWidth?: number } = {}) => { const { x = margin, y: yPos = y, size = 10, font: f = font, color: c = rgb(0, 0, 0), maxWidth = width - 2 * margin } = opts; if (yPos < margin) { page = pdfDoc.addPage(); y = height - margin; } page.drawText(text, { x, y: yPos, size, font: f, color: c, maxWidth }); return yPos - size - 2; };
+    const drawWrapped = (text: string, opts: { x?: number; y?: number; size?: number; font?: any; color?: any; lineHeight?: number } = {}) => { const { x = margin, y: startY = y, size = 10, font: f = font, color: c = rgb(0, 0, 0), lineHeight = size + 2 } = opts; const words = text.split(" "); let line = ""; let currentY = startY; for (const word of words) { const testLine = line + (line ? " " : "") + word; const width = f.widthOfTextAtSize(testLine, size); if (width > 500) { currentY = drawText(line, { x, y: currentY, size, font: f, color: c }); line = word; } else line = testLine; } if (line) currentY = drawText(line, { x, y: currentY, size, font: f, color: c }); return currentY - 4; };
+    y = drawText(resume.summary?.split("\n")[0] || "Professional", { size: 22, font: boldFont });
+    y = drawText(resume.skills.slice(0, 6).map(s => s.name).join(" • "), { size: 10, color: rgb(0.4, 0.4, 0.4) }); y -= 10;
+    y = drawText("EXPERIENCE", { size: 12, font: boldFont, color: rgb(0.2, 0.2, 0.2) });
+    for (const exp of resume.experience.slice(0, 5)) { y = drawText(`${exp.title} at ${exp.company}`, { size: 11, font: boldFont }); y = drawText(`${exp.location} | ${exp.startDate} - ${exp.current ? "Present" : exp.endDate}`, { size: 9, color: rgb(0.4, 0.4, 0.4) }); for (const bullet of exp.description) y = drawWrapped(`• ${bullet}`, { size: 9 }); if (exp.technologies.length) y = drawText(`Technologies: ${exp.technologies.join(", ")}`, { size: 8, color: rgb(0.3, 0.3, 0.5) }); y -= 4; }
+    if (resume.projects.length) { y = drawText("PROJECTS", { size: 12, font: boldFont, color: rgb(0.2, 0.2, 0.2) }); for (const proj of resume.projects.slice(0, 3)) { y = drawText(`${proj.name}${proj.url ? ` | ${proj.url}` : ""}`, { size: 10, font: boldFont }); y = drawWrapped(proj.description, { size: 9 }); if (proj.technologies.length) y = drawText(proj.technologies.join(", "), { size: 8, color: rgb(0.3, 0.3, 0.5) }); y -= 4; } }
+    if (resume.education.length) { y = drawText("EDUCATION", { size: 12, font: boldFont, color: rgb(0.2, 0.2, 0.2) }); for (const edu of resume.education) { y = drawText(`${edu.degree} in ${edu.field}, ${edu.institution}`, { size: 10 }); y = drawText(`${edu.location} | ${edu.startDate} - ${edu.endDate || "Present"}`, { size: 9, color: rgb(0.4, 0.4, 0.4) }); y -= 4; } }
+    y = drawText("SKILLS", { size: 12, font: boldFont, color: rgb(0.2, 0.2, 0.2) }); const skillCats = [...new Set(resume.skills.map(s => s.category))]; for (const cat of skillCats) { const skills = resume.skills.filter(s => s.category === cat).map(s => s.name); y = drawText(`${cat.charAt(0).toUpperCase() + cat.slice(1)}: ${skills.join(", ")}`, { size: 9 }); }
+    return pdfDoc.save();
+  }
+  async generateCoverLetterPDF(content: string): Promise<Uint8Array> { const pdfDoc = await PDFDocument.create(); const font = await pdfDoc.embedFont(StandardFonts.Helvetica); const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold); let page = pdfDoc.addPage(); const { width, height } = page.getSize(); const margin = 72; let y = height - margin; const drawText = (text: string, opts: { size?: number; font?: any; color?: any } = {}) => { const { size = 11, font: f = font, color = rgb(0, 0, 0) } = opts; if (y < margin) { page = pdfDoc.addPage(); y = height - margin; } page.drawText(text, { x: margin, y, size, font: f, color, maxWidth: width - 2 * margin }); y -= size + 4; }; const paragraphs = content.split("\n\n"); for (const para of paragraphs) { const lines = para.split("\n"); for (const line of lines) drawText(line); y -= 6; } return pdfDoc.save(); }
+  async generateResumeDOCX(resume: ResumeContent): Promise<Buffer> { const doc = new Document({ sections: [{ properties: {}, children: [ new Paragraph({ heading: HeadingLevel.HEADING_1, alignment: AlignmentType.CENTER, children: [new TextRun({ text: resume.summary?.split("\n")[0] || "Professional", bold: true, size: 36 })] }), new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: resume.skills.slice(0, 6).map(s => s.name).join(" | "), size: 20, color: "666666" })] }), ...resume.experience.slice(0, 5).flatMap(exp => [ new Paragraph({ children: [new TextRun({ text: `${exp.title} at ${exp.company}`, bold: true, size: 24 })] }), new Paragraph({ children: [new TextRun({ text: `${exp.location} | ${exp.startDate} - ${exp.current ? "Present" : exp.endDate}`, size: 20, color: "666666" })] }), ...exp.description.map(b => new Paragraph({ children: [new TextRun({ text: `• ${b}`, size: 20 })] })), new Paragraph({ children: [new TextRun({ text: `Technologies: ${exp.technologies.join(", ")}`, size: 18, color: "3333AA" })] }), new Paragraph({ children: [] }) ]), new Paragraph({ heading: HeadingLevel.HEADING_2, children: [new TextRun({ text: "PROJECTS", bold: true })] }), ...resume.projects.slice(0, 3).flatMap(p => [ new Paragraph({ children: [new TextRun({ text: p.name, bold: true, size: 22 })] }), new Paragraph({ children: [new TextRun({ text: p.description, size: 20 })] }), new Paragraph({ children: [new TextRun({ text: p.technologies.join(", "), size: 18, color: "3333AA" })] }), new Paragraph({ children: [] }) ]), new Paragraph({ heading: HeadingLevel.HEADING_2, children: [new TextRun({ text: "EDUCATION", bold: true })] }), ...resume.education.map(e => new Paragraph({ children: [new TextRun({ text: `${e.degree} in ${e.field}, ${e.institution} (${e.startDate} - ${e.endDate || "Present"})`, size: 20 })] })), new Paragraph({ heading: HeadingLevel.HEADING_2, children: [new TextRun({ text: "SKILLS", bold: true })] }), ...[...new Set(resume.skills.map(s => s.category))].map(cat => new Paragraph({ children: [new TextRun({ text: `${cat}: ${resume.skills.filter(s => s.category === cat).map(s => s.name).join(", ")}`, size: 20 })] })), ], }] }); return Packer.toBuffer(doc); }
+}
+export const documentGenerator = new DocumentGeneratorService();
+
+# apps/api/src/services/application.service.ts
+import { prisma } from "@/lib/prisma";
+import { ApplicationMethod, ApplicationStatus, ApplicationResult, ApplicationAssets, JobListing } from "@job-autopilot/shared/types";
+import { documentGenerator } from "./document-generator.service";
+import { resumeOptimizer } from "./resume-optimizer.service";
+import { coverLetterService } from "./cover-letter.service";
+
+const STRATEGIES: Record<ApplicationMethod, any> = { AUTO_FORM: { apply: applyViaForm }, AUTO_EASY_APPLY: { apply: applyViaEasyApply }, MANUAL: { apply: applyManually }, EMAIL: { apply: applyViaEmail }, API: { apply: applyViaAPI } };
+
+export class ApplicationService {
+  async prepareAssets(userId: string, jobMatchId: string): Promise<ApplicationAssets> {
+    const match = await prisma.jobMatch.findUnique({ where: { id: jobMatchId, userId }, include: { job: true, profile: true, optimizedResume: true, coverLetter: true } }); if (!match) throw new Error("Match not found");
+    let resume = match.optimizedResume; if (!resume) { const result = await resumeOptimizer.optimizeForJob(userId, match.jobId, match.profileId); resume = await prisma.resume.findUnique({ where: { id: result.resumeId } }); }
+    let coverLetter = match.coverLetter; if (!coverLetter) { const result = await coverLetterService.generate(userId, jobMatchId); coverLetter = await prisma.coverLetter.findUnique({ where: { id: result.coverLetterId } }); }
+    const resumeContent = resume!.content as any;
+    const [resumePdf, coverLetterPdf, resumeDocx] = await Promise.all([ documentGenerator.generateResumePDF(resumeContent), documentGenerator.generateCoverLetterPDF(coverLetter!.content), documentGenerator.generateResumeDOCX(resumeContent) ]);
+    return { resumePdf, resumeDocx, coverLetterPdf, coverLetterText: coverLetter!.content, answers: await this.getCommonAnswers(userId) };
+  }
+  async apply(userId: string, jobMatchId: string, method: ApplicationMethod): Promise<ApplicationResult> {
+    const match = await prisma.jobMatch.findUnique({ where: { id: jobMatchId, userId }, include: { job: true } }); if (!match) throw new Error("Match not found");
+    const strategy = STRATEGIES[method]; if (!strategy) throw new Error(`No strategy for ${method}`);
+    const assets = await this.prepareAssets(userId, jobMatchId);
+    const result = await strategy.apply(match.job, assets);
+    const application = await prisma.application.create({ data: { userId, jobMatchId, method, status: result.success ? ApplicationStatus.SUBMITTED : ApplicationStatus.FAILED, submittedAt: result.success ? new Date() : null, confirmationId: result.confirmationId, confirmationUrl: result.confirmationUrl, responseData: result.responseData } });
+    await prisma.jobMatch.update({ where: { id: jobMatchId }, data: { status: result.success ? "APPLIED" : "NEW", applicationId: application.id } });
+    return result;
+  }
+  private async getCommonAnswers(userId: string): Promise<Record<string, string>> { return { workAuthorization: "Yes, I am authorized to work in the US for any employer", requireSponsorship: "No", willingToRelocate: "No, I prefer remote work", noticePeriod: "2 weeks", salaryExpectation: "Negotiable based on total compensation package", howDidYouHear: "Job board" }; }
+}
+async function applyViaForm(job: JobListing, assets: ApplicationAssets): Promise<ApplicationResult> { if (job.source === "GREENHOUSE") return applyGreenhouse(job, assets); if (job.source === "LEVER" || job.source === "JOBS_LEVER") return applyLever(job, assets); return { success: false, error: `Form apply not supported for ${job.source}` }; }
+async function applyGreenhouse(job: JobListing, assets: ApplicationAssets): Promise<ApplicationResult> { try { const boardToken = job.sourceUrl.match(/boards\.greenhouse\.io\/([^/]+)/)?.[1]; const jobId = job.externalId; if (!boardToken) return { success: false, error: "Could not extract Greenhouse board token" }; const formData = new FormData(); formData.append("resume", new Blob([assets.resumePdf], { type: "application/pdf" }), "resume.pdf"); formData.append("cover_letter", new Blob([assets.coverLetterPdf], { type: "application/pdf" }), "cover_letter.pdf"); for (const [key, value] of Object.entries(assets.answers)) formData.append(key, value); const res = await fetch(`https://boards-api.greenhouse.io/v1/boards/${boardToken}/jobs/${jobId}/apply`, { method: "POST", body: formData }); if (res.ok) { const data = await res.json(); return { success: true, confirmationId: data.application_id, responseData: data }; } return { success: false, error: `Greenhouse apply failed: ${res.status} ${await res.text()}` }; } catch (e) { return { success: false, error: e instanceof Error ? e.message : "Greenhouse apply error" }; } }
+async function applyLever(job: JobListing, assets: ApplicationAssets): Promise<ApplicationResult> { try { const res = await fetch(job.sourceUrl.replace("/jobs/", "/apply/"), { method: "POST", body: JSON.stringify({ resume: Array.from(assets.resumePdf), coverLetter: assets.coverLetterText, ...assets.answers }), headers: { "Content-Type": "application/json" } }); return res.ok ? { success: true } : { success: false, error: `Lever apply failed: ${res.status}` }; } catch (e) { return { success: false, error: e instanceof Error ? e.message : "Lever apply error" }; } }
+async function applyViaEasyApply(job: JobListing, assets: ApplicationAssets): Promise<ApplicationResult> { return { success: false, error: "Easy Apply automation not implemented - use manual", requiresManualFollowup: true }; }
+async function applyManually(job: JobListing, assets: ApplicationAssets): Promise<ApplicationResult> { return { success: true, confirmationUrl: job.sourceUrl, requiresManualFollowup: true }; }
+async function applyViaEmail(job: JobListing, assets: ApplicationAssets): Promise<ApplicationResult> { return { success: false, error: "Email apply not implemented" }; }
+async function applyViaAPI(job: JobListing, assets: ApplicationAssets): Promise<ApplicationResult> { return { success: false, error: "API apply not implemented" }; }
+export const applicationService = new ApplicationService();
+
+# apps/api/src/jobs/sources/base.ts
+export interface JobSourceAdapter { readonly source: string; search(params: SearchParams): Promise<RawJob[]>; fetchDetails(externalId: string): Promise<RawJob | null>; normalize(raw: RawJob): NormalizedJob; }
+export interface SearchParams { keywords: string[]; locations: string[]; remoteType?: string; jobType?: string; experienceLevel?: string; salaryMin?: number; postedWithinDays?: number; page?: number; limit?: number; }
+export interface RawJob { externalId: string; sourceUrl: string; title: string; company: string; companyUrl?: string; location: string; description: string; postedAt?: Date; expiresAt?: Date; salary?: { min: number; max: number; currency: string; period: string }; metadata: Record<string, unknown>; }
+export interface NormalizedJob extends Omit<RawJob, "salary" | "metadata"> { remoteType: "REMOTE" | "HYBRID" | "ONSITE" | "ANY"; jobType: "FULL_TIME" | "PART_TIME" | "CONTRACT" | "INTERNSHIP" | "TEMPORARY" | "VOLUNTEER"; experienceLevel?: "ENTRY" | "JUNIOR" | "MID" | "SENIOR" | "LEAD" | "PRINCIPAL" | "EXECUTIVE"; salaryMin?: number; salaryMax?: number; salaryCurrency: string; salaryPeriod: "HOURLY" | "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY"; requirements: string[]; responsibilities: string[]; benefits: string[]; techStack: string[]; }
+
+# apps/api/src/jobs/sources/wellfound.ts
+import { JobSourceAdapter, SearchParams, RawJob, NormalizedJob } from "./base";
+import { detectRemoteType, detectJobType, detectExperienceLevel, extractTechStack } from "@job-autopilot/shared/utils";
+
+export const wellfoundAdapter: JobSourceAdapter = {
+  source: "WELLFOUND",
+  async search(params: SearchParams) { const token = process.env.WELLFOUND_API_TOKEN; if (!token) throw new Error("WELLFOUND_API_TOKEN not set"); const query = new URLSearchParams(); if (params.keywords.length) query.set("search", params.keywords.join(" ")); if (params.locations.length) query.set("location", params.locations.join(",")); if (params.remoteType === "REMOTE") query.set("remote", "true"); query.set("page", (params.page || 1).toString()); query.set("per_page", (params.limit || 20).toString()); const res = await fetch(`https://api.wellfound.com/v1/jobs?${query}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }); if (!res.ok) throw new Error(`Wellfound API error: ${res.status}`); const data = await res.json(); return (data.jobs || []).map((job: any) => ({ externalId: job.id.toString(), sourceUrl: `https://wellfound.com/jobs/${job.id}`, title: job.title, company: job.startup?.name || "Unknown", companyUrl: job.startup?.angellist_url, location: job.location_names?.join(", ") || "Remote", description: job.description || "", postedAt: job.created_at ? new Date(job.created_at) : undefined, metadata: { startup: job.startup, salary: job.salary, equity: job.equity, role: job.role } })); },
+  async fetchDetails(externalId: string) { const token = process.env.WELLFOUND_API_TOKEN; const res = await fetch(`https://api.wellfound.com/v1/jobs/${externalId}`, { headers: { Authorization: `Bearer ${token}` } }); if (!res.ok) return null; const job = await res.json(); return { externalId: job.id.toString(), sourceUrl: `https://wellfound.com/jobs/${job.id}`, title: job.title, company: job.startup?.name || "Unknown", companyUrl: job.startup?.angellist_url, location: job.location_names?.join(", ") || "Remote", description: job.description || "", postedAt: job.created_at ? new Date(job.created_at) : undefined, salary: job.salary ? { min: job.salary.min, max: job.salary.max, currency: "USD", period: "YEARLY" } : undefined, metadata: job }; },
+  normalize(raw: RawJob): NormalizedJob { const desc = raw.description || ""; return { ...raw, remoteType: detectRemoteType(raw.location, desc), jobType: detectJobType(desc), experienceLevel: detectExperienceLevel(raw.title, desc), salaryMin: raw.salary?.min, salaryMax: raw.salary?.max, salaryCurrency: raw.salary?.currency || "USD", salaryPeriod: raw.salary?.period as any || "YEARLY", requirements: this.extractRequirements(desc), responsibilities: this.extractResponsibilities(desc), benefits: this.extractBenefits(desc), techStack: extractTechStack(desc) }; },
+  extractRequirements(text: string): string[] { const sections = text.split(/\n\s*\n/); const reqSection = sections.find(s => /requirements?|qualifications?|what you'll need|must have/i.test(s)); if (!reqSection) return []; return reqSection.split(/[\n•\-]/).map(s => s.trim()).filter(s => s.length > 10 && s.length < 200).slice(0, 15); },
+  extractResponsibilities(text: string): string[] { const sections = text.split(/\n\s*\n/); const respSection = sections.find(s => /responsibilities|what you'll do|duties|role includes/i.test(s)); if (!respSection) return []; return respSection.split(/[\n•\-]/).map(s => s.trim()).filter(s => s.length > 10 && s.length < 200).slice(0, 10); },
+  extractBenefits(text: string): string[] { const benefitKeywords = ["health", "dental", "vision", "401k", "equity", "stock", "pto", "vacation", "remote", "flexible", "learning", "conference", "wellness", "gym", "lunch", "commuter", "parental", "disability", "life insurance"]; return benefitKeywords.filter(kw => new RegExp(kw, "i").test(text)); },
+};
+
+# apps/api/src/jobs/sources/greenhouse.ts
+import { JobSourceAdapter, SearchParams, RawJob, NormalizedJob } from "./base";
+import { detectRemoteType, detectJobType, detectExperienceLevel, extractTechStack } from "@job-autopilot/shared/utils";
+
+export const greenhouseAdapter: JobSourceAdapter = {
+  source: "GREENHOUSE",
+  async search() { return []; },
+  async fetchDetails(externalId: string) { const [boardToken, jobId] = externalId.split(":"); if (!boardToken || !jobId) return null; const res = await fetch(`https://boards-api.greenhouse.io/v1/boards/${boardToken}/jobs/${jobId}`); if (!res.ok) return null; const job = await res.json(); return { externalId: `${boardToken}:${job.id}`, sourceUrl: job.absolute_url, title: job.title, company: job.metadata?.company || "Unknown", companyUrl: job.metadata?.company_url, location: job.location?.name || "", description: job.content || "", postedAt: job.updated_at ? new Date(job.updated_at) : undefined, metadata: { departments: job.departments, offices: job.offices, metadata: job.metadata } }; },
+  normalize(raw: RawJob): NormalizedJob { const desc = raw.description || ""; return { ...raw, remoteType: detectRemoteType(raw.location, desc), jobType: detectJobType(desc), experienceLevel: detectExperienceLevel(raw.title, desc), salaryMin: raw.metadata?.salary_min, salaryMax: raw.metadata?.salary_max, salaryCurrency: "USD", salaryPeriod: "YEARLY", requirements: this.parseRequirements(desc), responsibilities: this.parseResponsibilities(desc), benefits: this.parseBenefits(raw.metadata), techStack: extractTechStack(desc) }; },
+  parseRequirements(text: string): string[] { const match = text.match(/(?:requirements?|qualifications?)[\s:]*([\s\S]*?)(?:\n\n|$)/i); if (!match) return []; return match[1].split(/[\n•\-]/).map(s => s.trim()).filter(s => s.length > 10 && s.length < 200).slice(0, 15); },
+  parseResponsibilities(text: string): string[] { const match = text.match(/(?:responsibilities|what you'll do|duties)[\s:]*([\s\S]*?)(?:\n\n|$)/i); if (!match) return []; return match[1].split(/[\n•\-]/).map(s => s.trim()).filter(s => s.length > 10 && s.length < 200).slice(0, 10); },
+  parseBenefits(metadata: any): string[] { const benefits: string[] = []; if (metadata?.benefits) benefits.push(...metadata.benefits); return benefits; },
+};
+
+# apps/api/src/jobs/sources/lever.ts
+import { JobSourceAdapter, SearchParams, RawJob, NormalizedJob } from "./base";
+import { detectRemoteType, detectJobType, detectExperienceLevel, extractTechStack } from "@job-autopilot/shared/utils";
+
+export const leverAdapter: JobSourceAdapter = {
+  source: "LEVER",
+  async search() { return []; },
+  async fetchDetails(externalId: string) { const res = await fetch(`https://api.lever.co/v0/postings/${externalId}?mode=json`); if (!res.ok) return null; const job = await res.json(); return { externalId: job.id, sourceUrl: job.applyUrl || job.hostedUrl || `https://jobs.lever.co/${job.id}`, title: job.text, company: "Unknown", location: job.categories?.location || "", description: job.descriptionPlain || job.description || "", postedAt: job.createdAt ? new Date(job.createdAt) : undefined, metadata: job }; },
+  normalize(raw: RawJob): NormalizedJob { const desc = raw.description || ""; return { ...raw, remoteType: detectRemoteType(raw.location, desc), jobType: detectJobType(desc), experienceLevel: detectExperienceLevel(raw.title, desc), salaryMin: raw.metadata?.salaryMin, salaryMax: raw.metadata?.salaryMax, salaryCurrency: "USD", salaryPeriod: "YEARLY", requirements: this.parseRequirements(desc), responsibilities: this.parseResponsibilities(desc), benefits: [], techStack: extractTechStack(desc) }; },
+  parseRequirements(text: string): string[] { const match = text.match(/(?:requirements?|qualifications?)[\s:]*([\s\S]*?)(?:\n\n|$)/i); if (!match) return []; return match[1].split(/[\n•\-]/).map(s => s.trim()).filter(s => s.length > 10).slice(0, 15); },
+  parseResponsibilities(text: string): string[] { const match = text.match(/(?:responsibilities|what you'll do|duties)[\s:]*([\s\S]*?)(?:\n\n|$)/i); if (!match) return []; return match[1].split(/[\n•\-]/).map(s => s.trim()).filter(s => s.length > 10).slice(0, 10); },
+};
+
+# apps/api/src/components/providers.tsx
+"use client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
+import { useState } from "react";
+import { ClerkProvider } from "@clerk/nextjs";
+import { Toaster } from "@/components/ui/toaster";
+
+export function Providers({ children }: { children: React.ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 60000, retry: 1, refetchOnWindowFocus: false } } }));
+  return (
+    <ClerkProvider publishableKey={process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY!}>
+      <QueryClientProvider client={queryClient}>
+        {children}
+        <Toaster />
+        <ReactQueryDevtools initialIsOpen={false} />
+      </QueryClientProvider>
+    </ClerkProvider>
+  );
+}
+
+# apps/api/src/components/dashboard/Sidebar.tsx
+"use client";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { Briefcase, Users, FileText, Settings, BarChart3, Brain } from "lucide-react";
+import { cn } from "@job-autopilot/shared/utils";
+
+const NAV = [ { href: "/dashboard", label: "Dashboard", icon: BarChart3 }, { href: "/dashboard/jobs", label: "Job Matches", icon: Briefcase }, { href: "/dashboard/applications", label: "Applications", icon: FileText }, { href: "/dashboard/profiles", label: "Search Profiles", icon: Users }, { href: "/dashboard/resumes", label: "Resumes", icon: Brain }, { href: "/dashboard/settings", label: "Settings", icon: Settings } ];
+
+export function Sidebar() {
+  const pathname = usePathname();
+  return ( <aside className="fixed lg:static inset-y-0 left-0 z-50 w-64 bg-white border-r border-gray-200 hidden lg:block flex flex-col"> <div className="p-6 border-b"><h1 className="text-xl font-bold text-gray-900">JobAutopilot</h1></div> <nav className="flex-1 p-4 space-y-1 overflow-y-auto"> {NAV.map(item => ( <Link key={item.href} href={item.href} className={cn("flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors", pathname.startsWith(item.href) ? "bg-blue-50 text-blue-700" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900")}> <item.icon className="h-5 w-5" /> {item.label} </Link> ))} </nav> </aside> );
+}
+
+# apps/api/src/components/dashboard/DashboardStats.tsx
+import { Briefcase, Sparkles, FileText, Users, Target, Trophy } from "lucide-react";
+import { cn } from "@job-autopilot/shared/utils";
+
+interface Stat { label: string; value: number; icon: React.ComponentType<{ className?: string }>; color: string; }
+
+export function DashboardStats({ totalMatches, newMatches, highMatches, totalApps, interviews, offers }: { totalMatches: number; newMatches: number; highMatches: number; totalApps: number; interviews: number; offers: number; }) {
+  const stats: Stat[] = [ { label: "Total Matches", value: totalMatches, icon: Briefcase, color: "blue" }, { label: "New This Week", value: newMatches, icon: Sparkles, color: "green" }, { label: "High Score (80%+)", value: highMatches, icon: Target, color: "purple" }, { label: "Applications Sent", value: totalApps, icon: FileText, color: "orange" }, { label: "Interviews", value: interviews, icon: Users, color: "indigo" }, { label: "Offers", value: offers, icon: Trophy, color: "amber" } ];
+  return ( <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"> {stats.map((stat, i) => ( <div key={i} className={cn("bg-white rounded-xl border p-5", "hover:shadow-md transition-shadow")}> <div className="flex items-center justify-between"> <div className={cn("p-3 rounded-lg", { blue: "bg-blue-100", green: "bg-green-100", purple: "bg-purple-100", orange: "bg-orange-100", indigo: "bg-indigo-100", amber: "bg-amber-100" }[stat.color])}> <stat.icon className={cn("h-6 w-6", { blue: "text-blue-600", green: "text-green-600", purple: "text-purple-600", orange: "text-orange-600", indigo: "text-indigo-600", amber: "text-amber-600" }[stat.color])} /> </div> <div className="text-2xl font-bold text-gray-900">{stat.value}</div> </div> <div className="mt-2 text-sm text-gray-500">{stat.label}</div> </div> ))} </div> );
+}
+
+# apps/api/src/components/dashboard/PipelineChart.tsx
+"use client";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from "recharts";
+
+const COLORS = { PENDING: "#94a3b8", SUBMITTED: "#3b82f6", CONFIRMED: "#0ea5e9", VIEWED: "#8b5cf6", INTERVIEW_SCHEDULED: "#f59e0b", OFFER: "#10b981", ACCEPTED: "#059669", REJECTED: "#ef4444" };
+
+export function PipelineChart({ data }: { data: Array<{ status: string; _count: number }> }) {
+  const stages = ["PENDING", "SUBMITTED", "CONFIRMED", "VIEWED", "INTERVIEW_SCHEDULED", "OFFER", "ACCEPTED", "REJECTED"];
+  const chartData = stages.map(stage => { const found = data.find(d => d.status === stage); return { stage: stage.replace(/_/g, " "), count: found?._count || 0, color: COLORS[stage as keyof typeof COLORS] }; });
+  return ( <div className="bg-white rounded-xl border p-6"> <h3 className="text-lg font-semibold mb-4">Application Pipeline</h3> <ResponsiveContainer width="100%" height={300}> <BarChart data={chartData} layout="vertical"> <CartesianGrid strokeDasharray="3 3" vertical={false} /> <XAxis type="number" tick={{ fill: "#64748b" }} /> <YAxis dataKey="stage" type="category" width={140} tick={{ fill: "#64748b", fontSize: 12 }} /> <Tooltip formatter={(value: number) => [value, "Applications"]} /> <Bar dataKey="count" radius={[0, 4, 4, 0]}> {chartData.map((entry, index) => ( <Cell key={`cell-${index}`} fill={entry.color} /> ))} </Bar> </BarChart> </ResponsiveContainer> </div> );
+}
+
+# apps/api/src/components/dashboard/RecentMatches.tsx
+import { formatDistanceToNow } from "date-fns";
+import { ExternalLink, Sparkles } from "lucide-react";
+import { cn, formatSalary } from "@job-autopilot/shared/utils";
+
+interface MatchWithRelations { id: string; score: number; createdAt: Date; job: { title: string; company: string; location: string; remoteType: string; jobType: string; techStack: string[]; salaryMin?: number; salaryMax?: number; salaryCurrency: string; salaryPeriod: string; sourceUrl: string }; profile: { name: string }; }
+
+export function RecentMatches({ matches }: { matches: MatchWithRelations[] }) {
+  if (!matches.length) return ( <div className="bg-white rounded-xl border p-6 text-center"> <Sparkles className="mx-auto h-12 w-12 text-gray-300" /> <h3 className="mt-4 text-lg font-medium">No matches yet</h3> <p className="text-gray-500 mt-1">Create a search profile and run discovery to find matches.</p> </div> );
+  return ( <div className="bg-white rounded-xl border p-6"> <h3 className="text-lg font-semibold mb-4">Top New Matches</h3> <div className="space-y-3"> {matches.slice(0, 5).map(match => ( <div key={match.id} className="p-4 border rounded-lg hover:bg-gray-50 transition-colors"> <div className="flex items-start justify-between gap-4"> <div className="flex-1 min-w-0"> <div className="flex items-center gap-2 flex-wrap"> <h4 className="font-semibold text-gray-900 truncate">{match.job.title}</h4> <span className={cn("px-2 py-0.5 text-xs rounded-full", { green: "bg-green-100 text-green-700", yellow: "bg-yellow-100 text-yellow-700", gray: "bg-gray-100 text-gray-700" }[match.score >= 80 ? "green" : match.score >= 60 ? "yellow" : "gray"])}> {match.score}% </span> </div> <p className="text-gray-500 text-sm mt-1">{match.job.company} • {match.job.location} • {match.job.remoteType}</p> <div className="mt-2 flex flex-wrap gap-1"> {match.job.techStack.slice(0, 4).map(tech => ( <span key={tech} className="px-2 py-0.5 text-xs bg-gray-100 rounded">{tech}</span> ))} </div> </div> <div className="flex items-center gap-2"> <a href={match.job.sourceUrl} target="_blank" rel="noopener noreferrer" className="p-2 text-gray-400 hover:text-gray-600"> <ExternalLink className="h-4 w-4" /> </a> </div> </div> </div> ))} </div> </div> );
+}
+
+# apps/api/src/app/layout.tsx
+import type { Metadata } from "next";
+import { Inter } from "next/font/google";
+import "./globals.css";
+
+const inter = Inter({ subsets: ["latin"] });
+
+export const metadata: Metadata = {
+  title: "JobAutopilot",
+  description: "Automate your job search with AI",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body className={inter.className}>{children}</body>
+    </html>
+  );
+}
+
+# apps/api/src/app/page.tsx
+import Link from "next/link";
+import { SignInButton } from "@clerk/nextjs";
+
+export default function HomePage() {
+  return (
+    <main className="min-h-screen bg-gradient-to-b from-blue-50 to-white flex flex-col items-center justify-center px-4">
+      <div className="max-w-3xl text-center space-y-8">
+        <div className="space-y-4">
+          <h1 className="text-5xl font-bold text-gray-900">JobAutopilot</h1>
+          <p className="text-xl text-gray-600">Automate your job search. AI-powered matching, tailored resumes, and one-click applications.</p>
+        </div>
+        <div className="flex gap-4 justify-center">
+          <SignInButton mode="modal"><button className="px-8 py-3 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 transition-colors">Get Started Free</button></SignInButton>
+          <Link href="/dashboard" className="px-8 py-3 border-2 border-gray-300 text-gray-700 rounded-lg font-semibold hover:bg-gray-50 transition-colors">View Demo</Link>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mt-12 text-left">
+          <div className="p-6 bg-white rounded-xl border shadow-sm"><h3 className="text-lg font-semibold mb-2">Smart Discovery</h3><p className="text-gray-600">Search Wellfound, Greenhouse, Lever, and more with your custom criteria.</p></div>
+          <div className="p-6 bg-white rounded-xl border shadow-sm"><h3 className="text-lg font-semibold mb-2">AI Optimization</h3><p className="text-gray-600">GPT-4o tailors your resume and writes cover letters for each application.</p></div>
+          <div className="p-6 bg-white rounded-xl border shadow-sm"><h3 className="text-lg font-semibold mb-2">Auto-Apply</h3><p className="text-gray-600">Submit to Greenhouse/Lever forms automatically. Track every application.</p></div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+# apps/api/src/app/(dashboard)/layout.tsx
+import { Providers } from "@/components/providers";
+import { auth } from "@clerk/nextjs";
+import { redirect } from "next/navigation";
+import { Sidebar } from "@/components/dashboard/Sidebar";
+
+export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
+  const { userId } = await auth();
+  if (!userId) redirect("/sign-in");
+  return (
+    <Providers>
+      <div className="min-h-screen bg-gray-50">
+        <Sidebar />
+        <main className="lg:pl-64 p-6">{children}</main>
+      </div>
+    </Providers>
+  );
+}
+
+# apps/api/src/app/(dashboard)/page.tsx
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { DashboardStats } from "@/components/dashboard/DashboardStats";
+import { RecentMatches } from "@/components/dashboard/RecentMatches";
+import { PipelineChart } from "@/components/dashboard/PipelineChart";
+
+export default async function DashboardPage() {
+  const user = await getCurrentUser(); if (!user) return null;
+  const [ stats, recentMatches, pipeline ] = await Promise.all([
+    prisma.$transaction([
+      prisma.jobMatch.count({ where: { userId: user.id } }),
+      prisma.jobMatch.count({ where: { userId: user.id, status: "NEW" } }),
+      prisma.jobMatch.count({ where: { userId: user.id, score: { gte: 80 } } }),
+      prisma.application.count({ where: { userId: user.id } }),
+      prisma.application.count({ where: { userId: user.id, status: "INTERVIEW_SCHEDULED" } }),
+      prisma.application.count({ where: { userId: user.id, status: "OFFER" } }),
+    ]),
+    prisma.jobMatch.findMany({ where: { userId: user.id, status: "NEW" }, include: { job: true, profile: true }, orderBy: { score: "desc" }, take: 5 }),
+    prisma.application.groupBy({ by: ["status"], where: { userId: user.id }, _count: true }),
+  ]);
+  const [ totalMatches, newMatches, highMatches, totalApps, interviews, offers ] = stats;
+  return ( <div className="space-y-6"> <div className="flex items-center justify-between"> <div> <h1 className="text-3xl font-bold text-gray-900">Dashboard</h1> <p className="text-gray-500">Welcome back! Here's your job hunt overview.</p> </div> </div> <DashboardStats totalMatches={totalMatches} newMatches={newMatches} highMatches={highMatches} totalApps={totalApps} interviews={interviews} offers={offers} /> <div className="grid gap-6 lg:grid-cols-2"> <PipelineChart data={pipeline} /> <RecentMatches matches={recentMatches} /> </div> </div> );
+}
+
+# apps/api/src/app/api/jobs/route.ts
+import { NextRequest, NextResponse } from "next/server";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { queues } from "@/lib/queue";
+
+export async function GET(req: NextRequest) {
+  const user = await getCurrentUser(); if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const { searchParams } = new URL(req.url); const status = searchParams.get("status"); const minScore = searchParams.get("minScore"); const profileId = searchParams.get("profileId"); const page = parseInt(searchParams.get("page") || "1"); const limit = parseInt(searchParams.get("limit") || "20");
+  const matches = await prisma.jobMatch.findMany({ where: { userId: user.id, ...(status && { status: status as any }), ...(minScore && { score: { gte: parseInt(minScore) } }), ...(profileId && { profileId }) }, include: { job: true, profile: true, optimizedResume: true, coverLetter: true, application: true }, orderBy: [{ score: "desc" }, { createdAt: "desc" }], skip: (page - 1) * limit, take: limit });
+  const total = await prisma.jobMatch.count({ where: { userId: user.id } });
+  return NextResponse.json({ matches, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
+}
+
+export async function POST(req: NextRequest) {
+  const user = await getCurrentUser(); if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const body = await req.json(); const { profileId, action, matchId } = body;
+  if (action === "discover") { const profile = await prisma.searchProfile.findUnique({ where: { id: profileId, userId: user.id } }); if (!profile) return NextResponse.json({ error: "Profile not found" }, { status: 404 }); await queues.ingestion.add("discover", { profileId }); return NextResponse.json({ success: true, message: "Discovery queued" }); }
+  if (action === "dismiss" && matchId) { await prisma.jobMatch.update({ where: { id: matchId, userId: user.id }, data: { status: "DISMISSED", dismissedAt: new Date() } }); return NextResponse.json({ success: true }); }
+  return NextResponse.json({ error: "Invalid action" }, { status: 400 });
+}
+
+# apps/api/src/app/api/applications/route.ts
+import { NextRequest, NextResponse } from "next/server";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { queues } from "@/lib/queue";
+import { ApplicationMethod, ApplicationStatus } from "@job-autopilot/shared/types";
+
+export async function GET(req: NextRequest) {
+  const user = await getCurrentUser(); if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const { searchParams } = new URL(req.url); const status = searchParams.get("status"); const page = parseInt(searchParams.get("page") || "1"); const limit = parseInt(searchParams.get("limit") || "20");
+  const applications = await prisma.application.findMany({ where: { userId: user.id, ...(status && { status: status as ApplicationStatus }) }, include: { jobMatch: { include: { job: true, profile: true } }, resume: true, coverLetter: true }, orderBy: { createdAt: "desc" }, skip: (page - 1) * limit, take: limit });
+  const total = await prisma.application.count({ where: { userId: user.id } });
+  return NextResponse.json({ applications, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
+}
+
+export async function POST(req: NextRequest) {
+  const user = await getCurrentUser(); if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const body = await req.json(); const { jobMatchId, method } = body;
+  const match = await prisma.jobMatch.findUnique({ where: { id: jobMatchId, userId: user.id } }); if (!match) return NextResponse.json({ error: "Match not found" }, { status: 404 });
+  await queues.applications.add("apply", { jobMatchId, method: method || "AUTO_FORM" });
+  return NextResponse.json({ success: true, message: "Application queued" });
+}
+
+# apps/api/src/app/api/applications/metrics/route.ts
+import { NextResponse } from "next/server";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+export async function GET() {
+  const user = await getCurrentUser(); if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const [ totalApplications, statusCounts, sourceBreakdown, weeklyTrend, topSkills ] = await Promise.all([
+    prisma.application.count({ where: { userId: user.id } }),
+    prisma.application.groupBy({ by: ["status"], where: { userId: user.id }, _count: true }),
+    prisma.application.findMany({ where: { userId: user.id }, include: { jobMatch: { include: { job: true } } } }),
+    prisma.application.findMany({ where: { userId: user.id, createdAt: { gte: new Date(Date.now() - 12 * 7 * 24 * 60 * 60 * 1000) } }, include: { jobMatch: { include: { job: true } } } }),
+    prisma.jobMatch.findMany({ where: { userId: user.id, score: { gte: 50 } }, include: { job: true }, orderBy: { score: "desc" }, take: 20 }),
+  ]);
+  const pipeline = [ "PENDING", "SUBMITTED", "CONFIRMED", "VIEWED", "INTERVIEW_SCHEDULED", "OFFER", "ACCEPTED", "REJECTED" ].map(stage => ({ stage: stage.replace(/_/g, " "), count: statusCounts.find(s => s.status === stage)?._count || 0 }));
+  const sourceMap = new Map<string, { count: number; interviews: number }>(); for (const app of sourceBreakdown) { const source = app.jobMatch.job.source; const entry = sourceMap.get(source) || { count: 0, interviews: 0 }; entry.count++; if (["INTERVIEW_SCHEDULED", "OFFER", "ACCEPTED"].includes(app.status)) entry.interviews++; sourceMap.set(source, entry); }
+  const weeklyMap = new Map<string, { applied: number; interviews: number; offers: number }>(); for (const app of weeklyTrend) { const week = `${app.createdAt.getFullYear()}-W${String(Math.ceil(app.createdAt.getDate() / 7)).padStart(2, "0")}`; const entry = weeklyMap.get(week) || { applied: 0, interviews: 0, offers: 0 }; entry.applied++; if (["INTERVIEW_SCHEDULED", "OFFER", "ACCEPTED"].includes(app.status)) entry.interviews++; if (["OFFER", "ACCEPTED"].includes(app.status)) entry.offers++; weeklyMap.set(week, entry); }
+  return NextResponse.json({ totalApplications, pipeline, sourceBreakdown: Array.from(sourceMap.entries()).map(([source, data]) => ({ source, ...data, interviewRate: data.count > 0 ? data.interviews / data.count : 0 })), weeklyTrend: Array.from(weeklyMap.entries()).map(([week, data]) => ({ week, ...data })).sort((a, b) => a.week.localeCompare(b.week)), topSkills: topSkills.flatMap(m => m.job.techStack).reduce((acc, skill) => { acc[skill] = (acc[skill] || 0) + 1; return acc; }, {} as Record<string, number>) });
+}
+
+# apps/api/src/app/api/profiles/route.ts
+import { NextRequest, NextResponse } from "next/server";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { queues } from "@/lib/queue";
+
+export async function GET() {
+  const user = await getCurrentUser(); if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const profiles = await prisma.searchProfile.findMany({ where: { userId: user.id }, include: { _count: { select: { matches: true } } }, orderBy: { createdAt: "desc" } });
+  return NextResponse.json({ profiles });
+}
+
+export async function POST(req: NextRequest) {
+  const user = await getCurrentUser(); if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const body = await req.json(); const { name, keywords, locations, remotePreference, salaryMin, salaryMax, experienceYears, jobTypes, isActive } = body;
+  const profile = await prisma.searchProfile.create({ data: { userId: user.id, name, keywords: keywords || [], locations: locations || ["remote"], remotePreference: remotePreference || "ANY", salaryMin, salaryMax, experienceYears, jobTypes: jobTypes || ["FULL_TIME"], isActive: isActive !== false } });
+  if (profile.isActive) await queues.ingestion.add("discover", { profileId: profile.id });
+  return NextResponse.json({ profile });
+}
+
+# ============================================================================
+# WORKER APP
+# ============================================================================
+
+# apps/worker/package.json
+{
+  "name": "@job-autopilot/worker",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "worker": "tsx src/index.ts",
+    "scheduler": "tsx src/scheduler.ts",
+    "dev": "tsx watch src/index.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.10.0",
+    "bullmq": "^5.0.0",
+    "ioredis": "^5.3.0",
+    "openai": "^4.28.0",
+    "pdf-lib": "^1.17.1",
+    "docx": "^8.2.0",
+    "resend": "^3.2.0",
+    "date-fns": "^3.3.0",
+    "@job-autopilot/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.4.0",
+    "tsx": "^4.7.0",
+    "prisma": "^5.10.0"
+  }
+}
+
+# apps/worker/tsconfig.json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": "src",
+    "baseUrl": ".",
+    "paths": { "@job-autopilot/shared/*": ["../../packages/shared/src/*"] }
+  },
+  "include": ["src/**/*"], "exclude": ["node_modules", "dist"]
+}
+
+# apps/worker/Dockerfile
+FROM node:20-alpine AS base
+WORKDIR /app
+RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont
+ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+FROM base AS deps
+COPY package.json pnpm-lock.yaml ./
+RUN corepack enable pnpm && pnpm install --frozen-lockfile
+FROM base AS builder
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+RUN pnpm build
+FROM base AS runner
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/package.json ./
+ENV NODE_ENV=production
+CMD ["node", "dist/index.js"]
+
+# apps/worker/src/index.ts
+import { Worker } from "bullmq";
+import IORedis from "ioredis";
+import { PrismaClient } from "@prisma/client";
+import { queues } from "../api/src/lib/queue";
+import { ingestionService } from "../api/src/services/ingestion.service";
+import { applicationService } from "../api/src/services/application.service";
+import { documentGenerator } from "../api/src/services/document-generator.service";
+import { resumeOptimizer } from "../api/src/services/resume-optimizer.service";
+import { coverLetterService } from "../api/src/services/cover-letter.service";
+import { SearchProfile, ApplicationMethod } from "@job-autopilot/shared/types";
+
+const prisma = new PrismaClient();
+const connection = new IORedis(process.env.REDIS_URL || "redis://localhost:6379", { maxRetriesPerRequest: null });
+
+new Worker("ingestion", async job => { const { profileId } = job.data; const profile = await prisma.searchProfile.findUnique({ where: { id: profileId }, include: { user: true } }); if (!profile) throw new Error("Profile not found"); return ingestionService.runIngestionForProfile(profile); }, { connection, concurrency: 2 });
+
+new Worker("applications", async job => { const { jobMatchId, method } = job.data; const match = await prisma.jobMatch.findUnique({ where: { id: jobMatchId }, include: { user: { include: { settings: true } } } }); if (!match) throw new Error("Match not found"); return applicationService.apply(match.userId, jobMatchId, method as ApplicationMethod); }, { connection, concurrency: 3 });
+
+new Worker("documents", async job => { const { type, userId, jobMatchId, resumeId } = job.data; if (type === "resume") { const match = await prisma.jobMatch.findUnique({ where: { id: jobMatchId }, include: { job: true, profile: true } }); if (!match) throw new Error("Match not found"); return resumeOptimizer.optimizeForJob(userId, match.jobId, match.profileId); } if (type === "coverLetter") { return coverLetterService.generate(userId, jobMatchId); } }, { connection, concurrency: 2 });
+
+new Worker("notifications", async job => { const { type, userId, data } = job.data; console.log(`Notification ${type} for user ${userId}`, data); }, { connection, concurrency: 5 });
+
+console.log("Workers started");
+
+# apps/worker/src/scheduler.ts
+import { CronJob } from "cron";
+import { PrismaClient } from "@prisma/client";
+import { queues } from "../api/src/lib/queue";
+import { SearchProfile, ApplicationStatus } from "@job-autopilot/shared/types";
+
+const prisma = new PrismaClient();
+
+new CronJob("0 8 * * *", async () => { console.log("Running daily job discovery..."); const profiles = await prisma.searchProfile.findMany({ where: { isActive: true }, include: { user: { include: { settings: true } } } }); for (const profile of profiles) { await queues.ingestion.add("discover", { profileId: profile.id }); if (profile.user.settings?.autoApplyEnabled) { const highMatches = await prisma.jobMatch.findMany({ where: { profileId: profile.id, status: "NEW", score: { gte: 80 } }, take: profile.user.settings.maxApplicationsPerDay || 10 }); for (const match of highMatches) { await queues.applications.add("apply", { jobMatchId: match.id, method: "AUTO_FORM" }); } } } }, null, true, "America/New_York");
+
+new CronJob("0 9 * * 1-5", async () => { const apps = await prisma.application.findMany({ where: { status: { in: ["SUBMITTED", "CONFIRMED"] }, followUpAt: { lte: new Date() }, followUpDone: false }, include: { jobMatch: { include: { job: true } } } }); for (const app of apps) { await queues.notifications.add("followup", { type: "followup", userId: app.userId, data: { applicationId: app.id, jobTitle: app.jobMatch.job.title, company: app.jobMatch.job.company } }); await prisma.application.update({ where: { id: app.id }, data: { followUpDone: true } }); } }, null, true, "America/New_York");
+
+new CronJob("0 3 * * 0", async () => { await prisma.jobListing.deleteMany({ where: { postedAt: { lt: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000) }, matches: { none: {} } } }); await prisma.ingestionLog.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } } }); }, null, true, "America/New_York");
+
+console.log("Scheduler started");
+
+# ============================================================================
+# UI PACKAGE (Optional)
+# ============================================================================
+
+# packages/ui/package.json
+{
+  "name": "@job-autopilot/ui",
+  "version": "0.0.1",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": { "build": "tsc", "dev": "tsc --watch" },
+  "dependencies": { "clsx": "^2.1.0", "tailwind-merge": "^2.2.0", "lucide-react": "^0.344.0" },
+  "devDependencies": { "typescript": "^5.4.0" }
+}
+
+# packages/ui/tsconfig.json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022", "DOM"],
+    "declaration": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": "src",
+    "jsx": "react-jsx"
+  },
+  "include": ["src/**/*"], "exclude": ["node_modules", "dist"]
+}
+
+# ============================================================================
+# RUN COMMANDS
+# ============================================================================
+# pnpm install
+# docker-compose up -d postgres redis
+# pnpm db:generate
+# pnpm db:push
+# cp .env.example .env  # fill in keys
+# Terminal 1: pnpm --filter=api dev
+# Terminal 2: pnpm worker
+# Terminal 3: pnpm scheduler
+# Open http://localhost:3000
